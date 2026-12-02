@@ -36,3 +36,34 @@ document, and the server does not start. Endpoints serve the rules from memory.
 value. Failing at startup makes a bad file impossible to miss, costs nothing at request time,
 and the error says exactly what to fix. The mm-vs-% check catches copy mistakes in data that
 was researched by hand from many sources (it already found one: `ae-emirates-id`).
+
+## 2026-12-02 — MediaPipe Face Landmarker on the server too
+**What:** `backend/engine/face.py` runs the same MediaPipe Face Landmarker model the browser
+uses for live guidance (`face_landmarker.task`, float16). One landmarker is created per process
+and reused; up to 2 faces are detected so we can report "more than one face".
+**Why:** The browser check only guides the customer: it can be skipped, fail to load, or be
+tampered with, so the final verdict on a photo the customer pays for must be computed on the
+server. The server needs landmarks anyway to crop to the head-size and eye-line rules. Using the
+same model in both places means the live guidance and the final check agree, so a photo that
+looked fine in the camera doesn't fail later for a different measurement. It gives 478 landmarks
+with iris centres, 52 expression scores (blink, smile, jaw open) and a head-pose matrix in one
+call, runs on CPU in about 20 ms per photo (model load about 1.3 s, once), needs no GPU and
+is Apache-2.0 licensed.
+
+## 2026-12-02 — Head roll measured from the eye line
+**What:** `pose.roll` is the angle of the line between the two iris centres, measured in the
+photo's pixels (positive = face rotated counter-clockwise). The roll from MediaPipe's 3-D
+transformation matrix is also returned as `roll_matrix`, for comparison only.
+**Why:** Passport rules say "eyes level", which is exactly the eye-line angle in the final
+image, and it's the angle Part 3 rotates by to level the eyes. It comes directly from two
+measured points. The matrix roll comes from fitting a 3-D model face, so errors in its yaw/pitch
+estimate leak into it. On the test photo the two agree within 0.4° (eye line −2.1°, matrix
+−2.5°). Rotating the photo ±15° gives eye-line roll within the ±4° test tolerance.
+
+## 2026-12-02 — opencv-contrib-python (not headless)
+**What:** We pin `opencv-contrib-python`, the OpenCV build that `mediapipe` itself depends on,
+and do not install `opencv-python-headless`.
+**Why:** The OpenCV packages all install into the same `cv2` folder; having two of them
+installed overwrites files and breaks imports unpredictably. Using mediapipe's own dependency
+gives exactly one OpenCV and a clean `pip check`. Cost: this build links against GUI libraries,
+so a Linux server (or Docker image) will need the `libgl1` system package installed.
