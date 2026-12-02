@@ -138,6 +138,37 @@ def test_to_dict_leaves_out_landmarks_by_default(front):
     assert len(front.to_dict(include_landmarks=True)["face"]["landmarks"]) == 478
 
 
+def test_debug_image_draws_on_a_copy(image, front):
+    from engine.debug import draw_face_debug
+
+    out = draw_face_debug(image, front)
+    assert out.shape == image.shape
+    assert not np.array_equal(out, image)      # something was drawn
+    assert out is not image
+
+
+def test_debug_image_with_no_face():
+    from engine.debug import draw_face_debug
+
+    blank = np.full((300, 400, 3), 255, dtype=np.uint8)
+    out = draw_face_debug(blank, measure_face(blank))
+    assert not np.array_equal(out, blank)      # the reason text is written
+
+
+def test_cli_face(tmp_path, capsys):
+    import json
+
+    from engine.cli import main
+
+    debug_png = tmp_path / "debug.png"
+    assert main(["face", str(FIXTURE), "--out", str(debug_png)]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["face_count"] == 1
+    assert "landmarks" not in printed["face"]
+    assert set(printed["timing_ms"]) == {"load_image", "load_model", "measure_face"}
+    assert debug_png.exists()
+
+
 def test_rejects_non_rgb_input():
     with pytest.raises(ValueError, match="RGB uint8"):
         measure_face(np.zeros((10, 10), dtype=np.uint8))
