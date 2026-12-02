@@ -7,5 +7,7 @@ __pycache__/
 .env.*
 !.env.example
 storage/
-eval/photos/
+**/eval/photos/
 .DS_Store
+**/tests/fixtures/*.jpg
+**/tests/fixtures/*.png
