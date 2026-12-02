@@ -1,0 +1,40 @@
+{
+  "country_code": "GB",
+  "country_name": "United Kingdom",
+  "documents": [
+    {
+      "slug": "gb-passport",
+      "doc_type": "passport",
+      "name": "UK Passport",
+      "edits_allowed": false,
+      "background": { "target": null, "accepted": ["cream", "light_grey", "white"], "require_contrast_with_subject": true },
+      "head": { "top": "crown", "height_pct": [64.4, 75.6], "height_mm": [29, 34], "allow_hair_crop": false },
+      "expression": { "smile_allowed": false, "teeth_visible": false, "mouth_closed": true },
+      "glasses": "if_necessary",
+      "head_covering": "religious_or_medical",
+      "recency_months": 1,
+      "children": {
+        "under_6": { "gaze_relaxed": true, "expression_relaxed": true },
+        "under_1": { "eyes_open_required": false, "no_visible_hands": true, "no_toys_or_dummies": true }
+      },
+      "outputs": [
+        { "id": "digital", "kind": "digital", "min_width_px": 600, "min_height_px": 750, "crop": false, "formats": ["jpg"], "min_kb": 50, "max_kb": 10240, "note": "Do not crop: include head, shoulders and upper body. HM Passport Office crops it." },
+        { "id": "print", "kind": "print", "width_mm": 35, "height_mm": 45, "dpi": 600, "crop": true, "formats": ["jpg", "png"] }
+      ],
+      "customer_tips": [
+        "Use a plain cream, light grey or white wall, and wear clothes that contrast with it.",
+        "No shadows on your face or behind you.",
+        "Photo must be taken in the last month.",
+        "Only wear glasses if you must — no tint, and no glare or frames over your eyes.",
+        "Babies under 1: lie them on a plain light sheet and take the photo from above. Your hand must not be visible."
+      ],
+      "sources": [
+        { "title": "GOV.UK — Get a passport photo (digital)", "url": "https://www.gov.uk/photos-for-passports", "checked": "2026-12-01" },
+        { "title": "GOV.UK — Printed photos", "url": "https://www.gov.uk/photos-for-passports/photo-requirements", "checked": "2026-12-01" }
+      ],
+      "to_confirm": [
+        "Photo One is likely not an approved UK photo-code provider, so the app pre-checks photos for the 'own device' route. Confirm with Photo One."
+      ]
+    }
+  ]
+}

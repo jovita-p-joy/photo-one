@@ -1,0 +1,39 @@
+{
+  "country_code": "EU",
+  "country_name": "Schengen Area",
+  "documents": [
+    {
+      "slug": "eu-schengen-visa",
+      "doc_type": "visa",
+      "name": "Schengen Visa",
+      "edits_allowed": true,
+      "background": { "target": "#EBEBEB", "accepted": ["light_grey", "white"] },
+      "head": { "top": "crown", "height_pct": [71.1, 80.0], "height_mm": [32, 36], "allow_hair_crop": false },
+      "expression": { "smile_allowed": false, "teeth_visible": false, "mouth_closed": true },
+      "glasses": "if_necessary",
+      "head_covering": "religious_or_medical",
+      "recency_months": 6,
+      "children": {
+        "under_10": { "head_size_relaxed": true, "eye_position_relaxed": true },
+        "under_1": { "eyes_open_required": false, "pose_relaxed": true }
+      },
+      "outputs": [
+        { "id": "print", "kind": "print", "width_mm": 35, "height_mm": 45, "dpi": 600, "crop": true, "formats": ["jpg", "png"] },
+        { "id": "digital", "kind": "digital", "width_px": 827, "height_px": 1063, "crop": true, "formats": ["jpg"], "min_kb": null, "max_kb": null }
+      ],
+      "customer_tips": [
+        "Wear dark, plain clothing so you stand out from the light background.",
+        "If you wear glasses, choose light frames and avoid flash reflections.",
+        "Check your embassy's checklist — some Schengen countries add their own rules."
+      ],
+      "sources": [
+        { "title": "German mission biometric photo checklist (35x45 mm, chin to crown 32-36 mm)", "url": "https://canada.diplo.de/resource/blob/1098086/bceabb151d98a2f8cdcb0303e305ab3b/passbild-schablone-download-data.pdf", "checked": "2026-12-01" },
+        { "title": "Schengen visa photograph instructions (ICAO-based, 2003, third-party)", "url": null, "checked": "2026-12-01" }
+      ],
+      "to_confirm": [
+        "Default background shade (light grey vs white) — varies by embassy.",
+        "Some embassies may not accept glasses; confirm for the countries Photo One's customers apply to most."
+      ]
+    }
+  ]
+}

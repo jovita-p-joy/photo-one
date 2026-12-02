@@ -1,0 +1,70 @@
+{
+  "country_code": "AE",
+  "country_name": "United Arab Emirates",
+  "documents": [
+    {
+      "slug": "ae-visa",
+      "doc_type": "visa",
+      "name": "UAE Visa",
+      "edits_allowed": true,
+      "background": { "target": "#FFFFFF", "accepted": ["white"] },
+      "head": { "top": "hair", "height_pct": [70.0, 80.0], "height_mm": null, "allow_hair_crop": false },
+      "expression": { "smile_allowed": false, "teeth_visible": false, "mouth_closed": true },
+      "glasses": "not_allowed",
+      "head_covering": "religious_or_medical",
+      "recency_months": 6,
+      "children": {
+        "under_1": { "eyes_open_required": false, "pose_relaxed": true }
+      },
+      "outputs": [
+        { "id": "print", "kind": "print", "width_mm": 43, "height_mm": 55, "dpi": 600, "crop": true, "formats": ["jpg", "png"] },
+        { "id": "digital", "kind": "digital", "width_px": 1016, "height_px": 1300, "crop": true, "formats": ["jpg"], "min_kb": null, "max_kb": 1024 }
+      ],
+      "customer_tips": [
+        "Wear dark or coloured clothing — white clothes blend into the white background.",
+        "Keep your mouth closed; no teeth should be visible.",
+        "Remove glasses."
+      ],
+      "sources": [
+        { "title": "ICP personal photo criteria (reported by Khaleej Times)", "url": "https://khaleejtimes.com/life-and-living/visa-and-immigration-in-uae/uae-updates-personal-photo-criteria-for-issuing-renewing-passports-emirates-ids", "checked": "2026-12-01" },
+        { "title": "Arnifi UAE visa & Emirates ID photo guide (secondary)", "url": null, "checked": "2026-12-01" }
+      ],
+      "to_confirm": [
+        "43x55 mm is the typing-centre convention; ICP pages publish 35 mm width. Confirm which size Photo One prints for visit visas.",
+        "Digital file-size limit varies by portal (sources mention <=240 KB and 1-15 MB). Default max 1 MB; confirm."
+      ]
+    },
+    {
+      "slug": "ae-emirates-id",
+      "doc_type": "id_card",
+      "name": "Emirates ID / Residence Visa",
+      "edits_allowed": true,
+      "background": { "target": "#FFFFFF", "accepted": ["white"] },
+      "head": { "top": "hair", "height_pct": [70.0, 80.0], "height_mm": [34, 34], "allow_hair_crop": false },
+      "expression": { "smile_allowed": false, "teeth_visible": false, "mouth_closed": true },
+      "glasses": "not_allowed",
+      "head_covering": "religious_or_medical",
+      "recency_months": 6,
+      "children": {
+        "under_1": { "eyes_open_required": false, "pose_relaxed": true }
+      },
+      "outputs": [
+        { "id": "print", "kind": "print", "width_mm": 35, "height_mm": 45, "dpi": 600, "crop": true, "formats": ["jpg", "png"] },
+        { "id": "digital", "kind": "digital", "width_px": 827, "height_px": 1063, "crop": true, "formats": ["jpg"], "min_kb": null, "max_kb": 1024 }
+      ],
+      "customer_tips": [
+        "Use a new photo — it must differ from your current Emirates ID or passport photo.",
+        "Wear dark or coloured clothing.",
+        "Keep your mouth closed; no teeth should be visible."
+      ],
+      "sources": [
+        { "title": "ICP personal photo criteria (reported by Khaleej Times)", "url": "https://khaleejtimes.com/life-and-living/visa-and-immigration-in-uae/uae-updates-personal-photo-criteria-for-issuing-renewing-passports-emirates-ids", "checked": "2026-12-01" },
+        { "title": "Arnifi UAE visa & Emirates ID photo guide (secondary)", "url": null, "checked": "2026-12-01" }
+      ],
+      "to_confirm": [
+        "Size: Khaleej Times (ICP update) reports 35x40 mm; Arnifi guide says 35x45 mm. Confirm with Photo One.",
+        "Digital file-size limit per portal."
+      ]
+    }
+  ]
+}

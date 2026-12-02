@@ -1,0 +1,75 @@
+{
+  "country_code": "US",
+  "country_name": "United States",
+  "documents": [
+    {
+      "slug": "us-visa",
+      "doc_type": "visa",
+      "name": "US Visa (DS-160)",
+      "edits_allowed": false,
+      "background": { "target": null, "accepted": ["white", "off_white"] },
+      "head": { "top": "hair", "height_pct": [49.0, 68.6], "height_mm": [25, 35], "allow_hair_crop": true },
+      "expression": { "smile_allowed": true, "teeth_visible": true, "mouth_closed": true },
+      "glasses": "not_allowed",
+      "head_covering": "religious_or_medical",
+      "recency_months": 6,
+      "children": {
+        "under_1": { "eyes_open_required": false }
+      },
+      "outputs": [
+        { "id": "digital", "kind": "digital", "width_px": 1200, "height_px": 1200, "crop": true, "formats": ["jpg"], "min_kb": null, "max_kb": 240, "color": "sRGB 24-bit" },
+        { "id": "print", "kind": "print", "width_mm": 51, "height_mm": 51, "dpi": 300, "crop": true, "formats": ["jpg", "png"] }
+      ],
+      "customer_tips": [
+        "Stand several feet in front of a plain white wall, or hang a white sheet behind you.",
+        "Your photo can't be edited, so get the background and lighting right when you take it.",
+        "Remove glasses, hats, headphones and earbuds. No uniforms or camouflage.",
+        "A natural smile is fine; keep your mouth closed."
+      ],
+      "declaration_reminders": {
+        "religious_head_covering": "Include a signed statement that the head covering is religious attire worn daily in public.",
+        "medical_glasses": "Include a signed doctor's note explaining why you can't remove your glasses."
+      },
+      "sources": [
+        { "title": "US visa digital image requirements", "url": "https://travel.state.gov/content/travel/en/us-visas/visa-information-resources/photos/digital-image-requirements.html", "checked": "2026-12-01" },
+        { "title": "US passport photo requirements", "url": "https://travel.state.gov/content/travel/en/passports/how-apply/photos.html", "checked": "2026-12-01" }
+      ],
+      "to_confirm": [
+        "allow_hair_crop + head 'top of the head' wording: confirm head is sized to natural top of head when hair is voluminous."
+      ]
+    },
+    {
+      "slug": "us-passport",
+      "doc_type": "passport",
+      "name": "US Passport",
+      "edits_allowed": false,
+      "background": { "target": null, "accepted": ["white", "off_white"] },
+      "head": { "top": "hair", "height_pct": [49.0, 68.6], "height_mm": [25, 35], "allow_hair_crop": true },
+      "expression": { "smile_allowed": true, "teeth_visible": true, "mouth_closed": true },
+      "glasses": "not_allowed",
+      "head_covering": "religious_or_medical",
+      "recency_months": 6,
+      "children": {
+        "under_1": { "eyes_open_required": false }
+      },
+      "outputs": [
+        { "id": "print", "kind": "print", "width_mm": 51, "height_mm": 51, "dpi": 300, "crop": true, "formats": ["jpg", "png"] }
+      ],
+      "customer_tips": [
+        "Stand several feet in front of a plain white wall, or hang a white sheet behind you.",
+        "For babies: lay them on a plain white sheet, or cover a car seat with one.",
+        "Print on matte or glossy photo paper."
+      ],
+      "declaration_reminders": {
+        "religious_head_covering": "Include a signed statement that the head covering is religious attire worn daily in public.",
+        "medical_head_covering": "Include a signed doctor's statement.",
+        "medical_glasses": "Include a signed doctor's note.",
+        "wheelchair": "Include a note explaining the background isn't fully white because of a wheelchair head support."
+      },
+      "sources": [
+        { "title": "US passport photo requirements", "url": "https://travel.state.gov/content/travel/en/passports/how-apply/photos.html", "checked": "2026-12-01" }
+      ],
+      "to_confirm": []
+    }
+  ]
+}

@@ -1,0 +1,67 @@
+{
+  "country_code": "CA",
+  "country_name": "Canada",
+  "documents": [
+    {
+      "slug": "ca-visitor-visa",
+      "doc_type": "visa",
+      "name": "Canada Visitor Visa (IRCC)",
+      "edits_allowed": false,
+      "background": { "target": null, "accepted": ["white", "light"] },
+      "head": { "top": "crown", "height_pct": [68.9, 80.0], "height_mm": [31, 36], "allow_hair_crop": false },
+      "expression": { "smile_allowed": false, "teeth_visible": false, "mouth_closed": true },
+      "glasses": "if_necessary",
+      "head_covering": "religious_or_medical",
+      "recency_months": 6,
+      "children": {
+        "under_1": { "eyes_open_required": false, "no_visible_hands": true }
+      },
+      "outputs": [
+        { "id": "print", "kind": "print", "width_mm": 35, "height_mm": 45, "dpi": 600, "crop": true, "formats": ["jpg", "png"] },
+        { "id": "digital", "kind": "digital", "width_px": 827, "height_px": 1063, "crop": true, "formats": ["jpg"], "min_kb": null, "max_kb": 4096 }
+      ],
+      "customer_tips": [
+        "Neutral expression — no smile, mouth closed.",
+        "Glasses are fine only if lenses are not tinted and there is no glare.",
+        "Face squared to the camera, head not tilted."
+      ],
+      "sources": [
+        { "title": "IRCC — Temporary Resident Visa photo specifications", "url": "https://www.canada.ca/en/immigration-refugees-citizenship/services/application/application-forms-guides/temporary-resident-visa-application-photograph-specifications.html", "checked": "2026-12-01" }
+      ],
+      "to_confirm": [
+        "Whether background replacement / edits are accepted (set to false until confirmed).",
+        "Digital upload size and file limit for online IRCC applications (third-party sources say min 420x540 px, up to 4 MB)."
+      ]
+    },
+    {
+      "slug": "ca-passport",
+      "doc_type": "passport",
+      "name": "Canadian Passport",
+      "edits_allowed": false,
+      "background": { "target": null, "accepted": ["white", "light"] },
+      "head": { "top": "crown", "height_pct": [44.3, 51.4], "height_mm": [31, 36], "allow_hair_crop": false },
+      "expression": { "smile_allowed": false, "teeth_visible": false, "mouth_closed": true },
+      "glasses": "if_necessary",
+      "head_covering": "religious_or_medical",
+      "recency_months": 6,
+      "children": {
+        "under_1": { "eyes_open_required": false, "no_visible_hands": true }
+      },
+      "outputs": [
+        { "id": "print", "kind": "print", "width_mm": 50, "height_mm": 70, "dpi": 600, "crop": true, "formats": ["jpg", "png"] }
+      ],
+      "customer_tips": [
+        "Neutral expression — no smile, mouth closed.",
+        "Good contrast: avoid washed-out, over-bright photos.",
+        "Babies: no hands visible in the photo."
+      ],
+      "sources": [
+        { "title": "Canada — Passport photo requirements", "url": "https://www.canada.ca/en/immigration-refugees-citizenship/services/canadian-passports/photos.html", "checked": "2026-12-01" }
+      ],
+      "to_confirm": [
+        "Back-of-photo requirements (photographer name, address, date) — confirm on the passport page; if required, add a back-stamp template to the print sheet.",
+        "Whether background replacement / edits are accepted."
+      ]
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+{
+  "country_code": "IN",
+  "country_name": "India",
+  "documents": [
+    {
+      "slug": "in-passport",
+      "doc_type": "passport",
+      "name": "Indian Passport (applied from UAE)",
+      "edits_allowed": true,
+      "background": { "target": "#FFFFFF", "accepted": ["white"] },
+      "head": { "top": "hair", "height_pct": [80.0, 85.0], "height_mm": null, "allow_hair_crop": false },
+      "expression": { "smile_allowed": false, "teeth_visible": false, "mouth_closed": true },
+      "glasses": "not_allowed",
+      "head_covering": "religious_or_medical",
+      "recency_months": 6,
+      "children": {
+        "under_10": { "head_size_relaxed": true, "eye_position_relaxed": true },
+        "under_1": { "eyes_open_required": false, "pose_relaxed": true, "expression_relaxed": true }
+      },
+      "outputs": [
+        { "id": "print", "kind": "print", "width_mm": 51, "height_mm": 51, "dpi": 300, "crop": true, "formats": ["jpg", "png"] },
+        { "id": "digital", "kind": "digital", "width_px": 630, "height_px": 810, "crop": true, "formats": ["jpg"], "min_kb": 20, "max_kb": 100 }
+      ],
+      "customer_tips": [
+        "Wear dark clothing — white and light colours blend into the background.",
+        "Religious head coverings are fine if your whole face, from chin to forehead and both edges, is visible.",
+        "Children must be alone in the photo, with no toys or chair backs visible."
+      ],
+      "sources": [
+        { "title": "Indian Consulate Dubai — ICAO photo rule from 1 Sept 2025 (Gulf News report)", "url": "https://gulfnews.com/uae/indian-consulate-in-dubai-issues-new-passport-application-rule-for-expats-in-uae-1.500248791", "checked": "2026-12-01" },
+        { "title": "CGI Dubai passport services", "url": "https://cgidubai.gov.in/page/passport-services", "checked": "2026-12-01" },
+        { "title": "Requirement of Photograph for Indian Passport (consulate guidance, 2021) — children's rules, old digital limits", "url": "https://cgihambantota.gov.in/content/1625743128Photograph Guidance for Applicants.pdf", "checked": "2026-12-01" }
+      ],
+      "to_confirm": [
+        "'Face covering 80-85% of the frame' — confirm whether this means head height (chin to top of hair) as % of photo height. Older rule was 25-35 mm (49-69%).",
+        "Do customers need the print, the 630x810 digital file, or both?",
+        "Digital file-size limit under the new rule (old rule: 20-100 KB)."
+      ]
+    }
+  ]
+}
