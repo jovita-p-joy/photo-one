@@ -6,3 +6,14 @@ SQLAlchemy==2.1.9
 psycopg[binary]==3.3.9
 pytest==9.2.0
 httpx==0.29.0
+
+# Image engine
+# Face Landmarker: 478 landmarks, iris points, blendshapes, head-pose matrix (same model as the browser).
+mediapipe==1.2.3
+# OpenCV: the build mediapipe itself depends on. Do NOT add opencv-python(-headless):
+# both install into the same cv2 folder and break each other. Linux servers need libgl1.
+opencv-contrib-python==5.1.0.95
+# Arrays for images and pose maths.
+numpy==2.5.5
+# Image loading from path/bytes, with EXIF rotation applied.
+pillow==13.0.0

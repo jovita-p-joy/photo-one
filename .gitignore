@@ -8,6 +8,13 @@ __pycache__/
 !.env.example
 storage/
 **/eval/photos/
+# MediaPipe model files: downloaded by backend/scripts/download_models.py
+backend/engine/models/*.task
+backend/engine/models/*.part
+# Real face photos used by tests: never committed (privacy)
+backend/tests/fixtures/*.jpg
+backend/tests/fixtures/*.jpeg
+backend/tests/fixtures/*.png
 .DS_Store
 **/tests/fixtures/*.jpg
 **/tests/fixtures/*.png
