@@ -1,0 +1,8 @@
+# Direct dependencies, pinned to exact versions (transitive deps resolved by pip).
+fastapi==0.165.0
+uvicorn[standard]==0.55.0
+pydantic-settings==2.16.3
+SQLAlchemy==2.1.9
+psycopg[binary]==3.3.9
+pytest==9.2.0
+httpx==0.29.0
