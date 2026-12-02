@@ -7,6 +7,7 @@
       "doc_type": "passport",
       "name": "Indian Passport (applied from UAE)",
       "edits_allowed": true,
+      "outfit_change_allowed": false,
       "background": { "target": "#FFFFFF", "accepted": ["white"] },
       "head": { "top": "hair", "height_pct": [80.0, 85.0], "height_mm": null, "allow_hair_crop": false },
       "expression": { "smile_allowed": false, "teeth_visible": false, "mouth_closed": true },
