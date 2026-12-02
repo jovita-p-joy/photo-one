@@ -12,6 +12,7 @@ that, the admin panel is the place to edit them.
 | `slug` | Unique id, e.g. `ca-passport` |
 | `doc_type` | `passport` \| `visa` \| `id_card` |
 | `edits_allowed` | `true`: background replacement, white balance, mild exposure fixes allowed. `false`: crop/resize only; the real background is **checked**, not replaced (US, UK, Canada until confirmed). |
+| `outfit_change_allowed` | Whether changing the customer's outfit is allowed for this document. `false` in every file until decided per country. |
 | `background.target` | Hex colour used when replacing the background |
 | `background.accepted` | Colour families accepted when checking an original background |
 | `head.top` | `hair` = measure to top of hair; `crown` = natural top of skull (hair may exceed it) |
@@ -29,3 +30,11 @@ that, the admin panel is the place to edit them.
 | `to_confirm[]` | Open questions. Non-empty → `needs_confirmation = true` in the DB |
 
 `height_pct` = `height_mm / output height_mm × 100`, rounded to 1 decimal.
+
+## Validation
+The API validates every file at startup (`engine/rules.py`) and refuses to start if one is
+wrong. Unknown fields are errors. It also checks that `height_pct` is 0–100 with min < max,
+that `height_mm` matches `height_pct` within 0.2 for each print output, and that
+`edits_allowed: false` documents have `background.target: null`. To check the files without
+starting the server: `python -c "from engine.rules import load_rules; print(len(load_rules()))"`
+(run from `backend/`).
