@@ -166,3 +166,85 @@ SHEET_JPEG_QUALITY = 95
 # ---- Verify (engine/pipeline.py) ---------------------------------------------
 # The eye midpoint must be within this share of the output width from the centre line.
 VERIFY_CENTRE_TOL = 0.03
+
+# ---- Quality checks (engine/checks.py) ---------------------------------------
+# PROVISIONAL values, set on the few photos in eval/photos (see DECISIONS.md, part 5). Re-tune
+# against the eval set. A document can override any of these with "quality_overrides" in its
+# rule JSON (same key names; an unknown key is an error at load time).
+# "_warn" = above/below this the check warns, "_fail" = it fails.
+QUALITY: dict[str, float] = {
+    # pose (degrees; face.py's pose angles)
+    "yaw_max_deg": 8.0,                 # turned left/right: fail above
+    "pitch_max_deg": 10.0,              # chin up/down: fail above
+    "roll_max_no_edit_deg": 4.0,        # edits not allowed (we may not straighten): fail above
+    "roll_max_straighten_deg": 15.0,    # edits allowed: we straighten; warn above (large rotation
+                                        # = big resample and more padding)
+    # eyes_open: EAR = eye opening / eye width from landmarks (open ~0.25-0.35, closed ~0.1);
+    # blink = MediaPipe eyeBlink blendshape (0-1); look_down = eyeLookDown blendshape (0-1).
+    # The more-closed eye counts.
+    "ear_fail": 0.12,                   # EAR below this: closed, fail on its own (eyes_closed 0.02)
+    "ear_low": 0.18,                    # EAR below this: narrowed; fails if blink or look-down agrees
+                                        # (eyes_half 0.138; fixture, open but narrowed, 0.20)
+    "blink_fail": 0.60,                 # blink at or above this: closed, fail on its own
+    "blink_mid": 0.40,                  # blink at or above this: half-closed signal (eyes_half 0.44, fixture 0.31)
+    "look_down_max": 0.45,              # look-down at or above this: lids lowered signal (eyes_half 0.48, fixture 0.43)
+    # gaze: iris centre offset from the eye's centre, as a share of the eye width (0 = centred)
+    "gaze_warn": 0.08,
+    "gaze_fail": 0.14,
+    # expression: smile = mean mouthSmile blendshape; mouth gap = inner-lip gap / eye-to-chin
+    "smile_warn": 0.35,
+    "smile_fail": 0.85,                  # the blendshape is sensitive: a closed-mouth near-neutral face
+                                        # scored 0.78 (fixture), so only a clear smile fails
+    "mouth_gap_warn": 0.04,
+    "mouth_gap_fail": 0.08,
+    # sharpness: Laplacian variance of the face, resized to SHARPNESS_FACE_WIDTH_PX wide
+    "sharpness_warn": 20.0,             # webcam photos measured 26-59
+    "sharpness_fail": 10.0,
+    # exposure: mean face luma (0-255) and share of face pixels at >= CLIP_LUMA
+    "face_luma_min": 60.0,
+    "face_luma_max": 215.0,
+    "clipped_warn": 0.02,
+    "clipped_fail": 0.08,
+    # lighting: darker half / brighter half of the face (median luma); 1 = even
+    "light_ratio_warn": 0.60,           # ordinary room light measured 0.67-0.84
+    "light_ratio_fail": 0.45,
+    # resolution: output px per source px of the most-enlarged output (1 = no enlargement)
+    "upscale_warn": 2.0,
+    "upscale_fail": 3.0,
+    # framing: gap between face edge and photo side, in face widths
+    "side_margin_min": 0.05,
+    # background (edits NOT allowed: the real background is checked)
+    "bg_texture_max": 6.0,              # mean |luma - local average|: objects, patterns, edges
+    "bg_range_max": 40.0,               # p95-p5 of smoothed luma: shadows, uneven light
+    "bg_min_frac": 0.05,                # share of the crop that must be visible background to judge
+    # contrast (background replaced): share of the hair or clothes edge ring whose colour is
+    # within contrast_de_min (CIE76 delta E) of the new background colour
+    "contrast_de_min": 24.0,            # white top on white: 68 % of the ring; patterned top: 4 %
+    "contrast_share_warn": 0.4,
+    # mask_quality: share of the edge band with uncertain alpha (background.py)
+    "uncertain_edge_warn": 0.60,        # every eval photo measured 0.46-0.52: not yet discriminating
+}
+
+# Fixed measurement settings (not pass/fail limits, so not overridable per document).
+SHARPNESS_FACE_WIDTH_PX = 256          # face resized to this width before the Laplacian
+CLIP_LUMA = 250                        # luma at or above this counts as clipped (washed out)
+BG_ANALYSIS_MAX_SIDE = 480             # background analysed at this size (speed; it is smooth)
+BG_ALPHA_MAX = 0.1                     # alpha below this = background pixel...
+BG_ERODE_FRAC = 0.03                   # ...and at least this share of the image width from the person
+BG_TEXTURE_SIGMA_FRAC = 0.01           # local-average blur for texture, share of the analysed width
+BG_SMOOTH_SIGMA_FRAC = 0.05            # blur for the evenness range, share of the analysed width
+CONTRAST_RING_FRAC = 0.12              # edge ring depth inside the person, in face widths
+# Background colour families (CIELAB: L 0-100, chroma = sqrt(a^2 + b^2)), used for
+# background.accepted. b_min/b_max = yellowness (cream is a warm, slightly yellow white).
+BG_COLOUR_FAMILIES: dict[str, dict[str, float]] = {
+    "white":      {"L_min": 82, "chroma_max": 10},
+    "off_white":  {"L_min": 78, "chroma_max": 16},
+    "light":      {"L_min": 72, "chroma_max": 25},
+    "light_grey": {"L_min": 60, "L_max": 90, "chroma_max": 8},
+    "cream":      {"L_min": 78, "chroma_max": 28, "b_min": 6, "b_max": 30},
+}
+
+
+def quality_for(overrides: dict[str, float] | None = None) -> dict[str, float]:
+    """QUALITY with a document's overrides applied (keys are checked when rules load)."""
+    return {**QUALITY, **(overrides or {})}

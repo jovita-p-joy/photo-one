@@ -26,6 +26,8 @@ from pydantic import (
     model_validator,
 )
 
+from engine import config
+
 # Folder with the seed rule files, next to this module.
 DEFAULT_RULES_DIR = Path(__file__).resolve().parent / "rules"
 
@@ -63,6 +65,9 @@ class Head(_Strict):
     height_pct: tuple[float, float]  # [min, max] head height as % of output height
     height_mm: tuple[float, float] | None  # official mm range, when the source gives one
     allow_hair_crop: bool
+    # [min, max] height of the eye line above the BOTTOM edge, as % of output height, when the
+    # source gives one. null = not checked.
+    eye_line_pct: tuple[float, float] | None = None
 
 
 class Expression(_Strict):
@@ -172,11 +177,23 @@ class Document(_Strict):
     declaration_reminders: dict[str, str] = Field(default_factory=dict)
     sources: list[Source] = Field(min_length=1)
     to_confirm: list[str]
+    # Per-document quality thresholds, overriding engine/config.py QUALITY (same key names).
+    quality_overrides: dict[str, float] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _consistency(self) -> Document:
         """Cross-field checks. Every problem is collected and reported with the slug."""
         problems: list[str] = []
+
+        # A misspelt threshold name would otherwise be silently ignored.
+        unknown = sorted(set(self.quality_overrides) - set(config.QUALITY))
+        if unknown:
+            problems.append(f"unknown quality_overrides key(s) {unknown}; see engine/config.py QUALITY")
+
+        if self.head.eye_line_pct is not None:
+            lo, hi = self.head.eye_line_pct
+            if not (0 <= lo < hi <= 100):
+                problems.append(f"head.eye_line_pct must be 0 <= min < max <= 100, got [{lo}, {hi}]")
 
         pct_min, pct_max = self.head.height_pct
         if not (0 <= pct_min < pct_max <= 100):
