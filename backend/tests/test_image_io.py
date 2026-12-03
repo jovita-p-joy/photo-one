@@ -48,6 +48,38 @@ def test_rgba_png_is_converted_to_rgb():
     assert load_image(buf.getvalue()).shape == (10, 10, 3)
 
 
+def _png_with_icc(icc: bytes) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 8), (10, 120, 240)).save(buf, format="PNG", icc_profile=icc)
+    return buf.getvalue()
+
+
+def test_srgb_tagged_image_is_unchanged():
+    from PIL import ImageCms
+
+    srgb = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    assert tuple(load_image(_png_with_icc(srgb))[0, 0]) == (10, 120, 240)
+
+
+def test_non_srgb_profile_is_converted(monkeypatch):
+    """A profile not named sRGB goes through the conversion. (No Display P3 profile ships
+    with Pillow, so the sRGB one is relabelled: the conversion is then ~identity.)"""
+    from PIL import ImageCms
+
+    srgb = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    calls = []
+    real = ImageCms.profileToProfile
+    monkeypatch.setattr(ImageCms, "getProfileDescription", lambda p: "Display P3")
+    monkeypatch.setattr(ImageCms, "profileToProfile", lambda *a, **k: calls.append(1) or real(*a, **k))
+    out = load_image(_png_with_icc(srgb))
+    assert calls and out.shape == (8, 8, 3)
+    assert np.abs(out[0, 0].astype(int) - (10, 120, 240)).max() <= 2
+
+
+def test_unreadable_profile_is_ignored():
+    assert tuple(load_image(_png_with_icc(b"not a profile"))[0, 0]) == (10, 120, 240)
+
+
 def test_garbage_bytes_raise_clear_error():
     with pytest.raises(ImageLoadError, match="Could not read the image"):
         load_image(b"this is not an image")

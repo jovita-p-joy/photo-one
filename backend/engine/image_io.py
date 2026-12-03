@@ -12,6 +12,26 @@ class ImageLoadError(Exception):
     """The input is missing or is not an image Pillow can read."""
 
 
+def _to_srgb(img: Image.Image, icc: bytes) -> Image.Image:
+    """Convert an RGB image from its embedded colour profile to sRGB.
+
+    Phones often save in a wider colour space (e.g. iPhone "Display P3"). The numbers then
+    mean different colours than in sRGB, and our outputs are tagged sRGB (some offices
+    require it), so the pixels are converted once here. An image already in sRGB, or with a
+    profile Pillow cannot read, is returned unchanged.
+    """
+    from PIL import ImageCms
+
+    try:
+        src = ImageCms.ImageCmsProfile(io.BytesIO(icc))
+        if "srgb" in ImageCms.getProfileDescription(src).lower().replace(" ", ""):
+            return img
+        dst = ImageCms.createProfile("sRGB")
+        return ImageCms.profileToProfile(img, src, dst, outputMode="RGB")
+    except (ImageCms.PyCMSError, OSError, ValueError):
+        return img
+
+
 def load_image(src: str | Path | bytes) -> np.ndarray:
     """Load an image from a file path or raw bytes.
 
@@ -26,8 +46,12 @@ def load_image(src: str | Path | bytes) -> np.ndarray:
         else:
             img = Image.open(Path(src))
         img = ImageOps.exif_transpose(img)
+        icc = img.info.get("icc_profile")
         # convert("RGB") handles greyscale, palette, RGBA (alpha dropped) and CMYK.
-        return np.asarray(img.convert("RGB"), dtype=np.uint8).copy()
+        rgb = img.convert("RGB")
+        if icc and img.mode in ("RGB", "RGBA"):
+            rgb = _to_srgb(rgb, icc)
+        return np.asarray(rgb, dtype=np.uint8).copy()
     except FileNotFoundError as e:
         raise ImageLoadError(f"Image file not found: {src}") from e
     except (UnidentifiedImageError, OSError) as e:

@@ -29,6 +29,9 @@ class HeadTop:
     source: str              # "hair_top" or "crown_estimate"
     confidence: float        # 0-1: how well the two estimates agree
     cut_off: bool            # hair reaches image row 0: the real top may be higher
+    # Hair top's height above the eye midpoint, along the face's own up axis (px); None if
+    # not found. Cropping uses it when the photo is straightened (rotated about the eyes).
+    hair_height_axis: float | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -142,4 +145,4 @@ def measure_head_top(alpha: np.ndarray, face: FaceData) -> HeadTop:
     cut_off = hair == 0
     if cut_off:
         confidence /= 2  # the true top is somewhere above the image
-    return HeadTop(hair, crown_x, crown, float(hair), "hair_top", confidence, cut_off)
+    return HeadTop(hair, crown_x, crown, float(hair), "hair_top", confidence, cut_off, hair_h)

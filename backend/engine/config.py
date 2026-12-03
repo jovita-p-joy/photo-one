@@ -109,3 +109,51 @@ CROWN_K = 1.0
 # Confidence falls to 0 when hair top and crown estimate differ by this many eye-to-chin
 # distances.
 HEAD_DISAGREE_SCALE = 0.5
+
+# ---- Crop (engine/crop.py) ---------------------------------------------------
+# The head is scaled to the MIDDLE of the document's head.height_pct range. The space left
+# over above + below the head is split: this share goes above the head top, the rest below
+# the chin. 0.42 puts slightly less space above than below, like official sample photos.
+HEAD_TOP_MARGIN_SHARE = 0.42
+# Straighten (rotate so the eyes are level) only if the eye-line roll is at least this many
+# degrees, and only for documents with edits_allowed. Smaller tilts are left alone: rotating
+# resamples the whole photo for no visible gain.
+STRAIGHTEN_MIN_DEG = 0.5
+# The crop may reach this many source pixels outside the photo and still count as "inside"
+# (rounding). Beyond it: pad (edits allowed) or refuse (edits not allowed).
+CROP_EDGE_TOLERANCE_PX = 1.0
+
+# ---- Export (engine/export.py) -----------------------------------------------
+# JPEG quality is searched in this range; the highest quality that meets max_kb is kept.
+JPEG_QUALITY_MIN = 40
+JPEG_QUALITY_MAX = 95
+# Chroma subsampling passed to Pillow: 0 = 4:4:4, 1 = 4:2:2, 2 = 4:2:0 (the JPEG standard
+# default; colour detail at half resolution, about 1/3 smaller files).
+JPEG_SUBSAMPLING = 2
+# What "1 KB" means in the rules. Offices do not say, so each limit uses the STRICTER
+# reading: max_kb with 1000 bytes (smaller limit), min_kb with 1024 bytes (larger limit).
+# A file inside both readings passes whichever one the office's upload form uses.
+KB_BYTES_FOR_MAX = 1000
+KB_BYTES_FOR_MIN = 1024
+# crop: false outputs (UK digital) that are still over max_kb at JPEG_QUALITY_MIN are shrunk
+# by this factor per step (never below the output's minimum size).
+UNCROPPED_SHRINK_STEP = 0.9
+
+# ---- Print sheet (engine/sheet.py) -------------------------------------------
+# A 6 x 4 inch photo-lab print, landscape, at 300 dpi = 1800 x 1200 px.
+SHEET_WIDTH_IN = 6.0
+SHEET_HEIGHT_IN = 4.0
+SHEET_DPI = 300
+SHEET_MARGIN_PX = 30          # empty border around the sheet (0.1 in): labs trim edges
+SHEET_GAP_PX = 24             # space between copies, where the cut marks go
+SHEET_TEXT_STRIP_PX = 36      # strip at the bottom for the "Photo One · ..." text
+SHEET_TEXT_SIZE_PX = 22
+SHEET_TEXT_RGB = (120, 120, 120)
+SHEET_CUT_MARK_PX = 14        # length of each cut-mark line
+SHEET_CUT_MARK_RGB = (160, 160, 160)
+SHEET_CUT_MARK_WIDTH_PX = 1
+SHEET_JPEG_QUALITY = 95
+
+# ---- Verify (engine/pipeline.py) ---------------------------------------------
+# The eye midpoint must be within this share of the output width from the centre line.
+VERIFY_CENTRE_TOL = 0.03
