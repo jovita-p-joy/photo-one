@@ -19,6 +19,14 @@ from PIL import Image
 
 from engine import config
 from engine.crop import MOVE_BACK_MESSAGES, CropFailure, CropPlan, apply_crop, compute_crop
+from engine.export import (
+    FileSizeError,
+    byte_limits,
+    encode_jpeg,
+    encode_jpeg_to_size,
+    render_output,
+    render_uncropped,
+)
 from engine.face import Box, Point
 from engine.head import HeadTop
 from engine.rules import load_rules
@@ -187,3 +195,72 @@ def test_crop_false_output_is_rejected():
     m = _fake_measurement()
     with pytest.raises(ValueError, match="crop: false"):
         compute_crop(m, _head(m), doc, _output(doc, "digital"))
+
+
+# ------------------------------------------------------------ export (synthetic)
+
+def _noise(h=800, w=600, seed=0):
+    """Smoothed noise: compresses like a photo (not like pure noise or a flat colour)."""
+    rng = np.random.default_rng(seed)
+    img = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
+    return cv2.GaussianBlur(img, (0, 0), 1.5)
+
+
+def test_jpeg_search_keeps_highest_quality_under_max():
+    img = _noise()
+    max_b = 100_000
+    data, q = encode_jpeg_to_size(img, None, max_b)
+    assert len(data) <= max_b
+    assert config.JPEG_QUALITY_MIN <= q < config.JPEG_QUALITY_MAX
+    assert len(encode_jpeg(img, q + 1)) > max_b     # one step higher would not fit
+
+
+def test_jpeg_without_max_uses_top_quality():
+    _, q = encode_jpeg_to_size(_noise(200, 150), None, None)
+    assert q == config.JPEG_QUALITY_MAX
+
+
+def test_jpeg_impossible_limits_raise():
+    with pytest.raises(FileSizeError) as too_big:
+        encode_jpeg_to_size(_noise(), None, 2_000)
+    assert too_big.value.too_big
+    flat = np.full((100, 100, 3), 128, np.uint8)     # compresses to almost nothing
+    with pytest.raises(FileSizeError) as too_small:
+        encode_jpeg_to_size(flat, 500_000, None)
+    assert not too_small.value.too_big
+
+
+def test_kb_limits_use_the_stricter_reading():
+    out = _output(_doc("in-passport"), "digital")    # 20-100 KB
+    assert byte_limits(out) == (20 * 1024, 100 * 1000)
+
+
+def test_print_output_exact_size_dpi_and_srgb():
+    doc = _doc("gb-passport")
+    out = _output(doc)                                # 35x45 mm at 600 dpi, jpg + png
+    rendered = render_output(_noise(500, 390), out)
+    assert rendered.rgb.shape[:2] == (1063, 827)
+    assert [f.format for f in rendered.files] == ["jpg", "png"]
+    for f in rendered.files:
+        img = Image.open(io.BytesIO(f.data))
+        assert img.size == (827, 1063)
+        assert tuple(round(v) for v in img.info["dpi"]) == (600, 600)
+        assert img.info.get("icc_profile")
+
+
+def test_digital_output_meets_kb_range():
+    out = _output(_doc("in-passport"), "digital")     # 630x810, 20-100 KB
+    f = render_output(_noise(900, 700), out).files[0]
+    lo, hi = byte_limits(out)
+    assert lo <= len(f.data) <= hi
+    assert Image.open(io.BytesIO(f.data)).size == (630, 810)
+
+
+def test_uncropped_keeps_whole_photo_and_only_scales_up():
+    out = _output(_doc("gb-passport"), "digital")     # min 600 x 750, crop: false
+    big = render_uncropped(_noise(1000, 1400), out)
+    assert big.rgb.shape[:2] == (1000, 1400)          # big enough: untouched size
+    small = render_uncropped(_noise(400, 500), out)
+    h, w = small.rgb.shape[:2]
+    assert w >= 600 and h >= 750
+    assert w / h == pytest.approx(500 / 400, abs=0.01)
