@@ -125,17 +125,22 @@ def test_bad_hex_rejected(bad):
 
 # ------------------------------------------------------------ real photo
 
-def real(test):
-    """Real-photo test: skipped if the photo or a model is missing; marked slow because
-    BiRefNet takes ~1-2 minutes per photo on a laptop CPU."""
-    skip = pytest.mark.skipif(
-        not (FIXTURE.exists() and config.FACE_LANDMARKER_MODEL.exists() and bg_model_available()),
+def _needs(model: str):
+    """Skip if the photo or a needed model file is missing."""
+    return pytest.mark.skipif(
+        not (FIXTURE.exists() and config.FACE_LANDMARKER_MODEL.exists() and bg_model_available(model)),
         reason=(
             f"Needs {FIXTURE.name} (see fixtures/README.md) and the models "
-            f"face_landmarker.task + {config.BG_MODEL}.onnx: run `python scripts/download_models.py` from backend/"
+            f"face_landmarker.task + {model}.onnx: run `python scripts/download_models.py` from backend/"
         ),
     )
-    return pytest.mark.slow(skip(test))
+
+
+# Real-photo tests with the default model (config.BG_MODEL = isnet-general-use, ~2 s/photo).
+real = _needs(config.BG_MODEL)
+# The same checks with birefnet-portrait (~2.5 min/photo): only with `pytest -m slow`.
+BIREFNET = "birefnet-portrait"
+slow_birefnet = [pytest.mark.slow, _needs(BIREFNET)]
 
 
 @pytest.fixture(scope="module")
@@ -205,3 +210,42 @@ def test_cli_bg(tmp_path, capsys):
     assert {"flags", "head", "timing_ms"} <= set(printed)
     for name in ["result.png", "result_mask.png", "result_debug.png"]:
         assert (tmp_path / name).exists(), name
+
+
+# ------------------------------------------- birefnet-portrait (pytest -m slow)
+
+
+@pytest.fixture(scope="module")
+def birefnet_bg():
+    from engine.background import release_bg_session
+    from engine.face import measure_face
+    from engine.image_io import load_image
+
+    image = load_image(FIXTURE)
+    face = measure_face(image)
+    result = remove_background(image, face, BIREFNET)  # ~2.5 min on a laptop CPU: run once
+    release_bg_session(BIREFNET)                       # free its several GB of memory
+    return SimpleNamespace(image=image, face=face, bg=result)
+
+
+@slow_birefnet[0]
+@slow_birefnet[1]
+def test_birefnet_mask_and_head_top(birefnet_bg):
+    r = birefnet_bg
+    assert r.bg.model == BIREFNET
+    b = r.face.face.box
+    assert r.bg.alpha[int(b.y + b.height / 2), int(b.x + b.width / 2)] > 0.9
+    for y, x in [(0, 0), (0, -1), (-1, 0), (-1, -1)]:
+        assert r.bg.alpha[y, x] < 0.1
+    assert r.bg.flags.face_fully_foreground
+    head = measure_head_top(r.bg.alpha, r.face.face)
+    assert 0 < head.hair_top_y < r.face.face.key_points.forehead_top.y
+
+
+@slow_birefnet[0]
+@slow_birefnet[1]
+def test_birefnet_composite_corners_exact(birefnet_bg):
+    r = birefnet_bg
+    out = composite(r.image, r.bg.alpha, estimate_foreground(r.image, r.bg.alpha, r.bg.crop_box), "#FFFFFF")
+    for y, x in [(0, 0), (0, -1), (-1, 0), (-1, -1)]:
+        assert tuple(out[y, x]) == (255, 255, 255)

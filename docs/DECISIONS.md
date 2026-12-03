@@ -78,6 +78,16 @@ our `opencv-contrib-python` (see the entry above). The part of rembg we need is 
 (resize, normalise, run, sigmoid). We do our own cropping, clean-up and matting anyway, so we
 used none of rembg's post-processing. This also avoids installing scikit-image, pooch and jsonschema.
 
+## 2026-12-03 — isnet-general-use is the default background model
+**What:** `config.BG_MODEL = "isnet-general-use"`. `birefnet-portrait` stays available
+(`--model birefnet-portrait`, or change the config). Its tests are marked `slow` and run only with
+`pytest -m slow`.
+**Why:** On a laptop CPU (i5-1335U, 8 GB RAM), birefnet-portrait took about 2.5 min per photo
+(model step 92–176 s; 18 s to load). The whole pipeline with isnet-general-use took about 4 s
+(model step about 2 s). See `scripts/bench_bg.py`. BiRefNet's hair edges were visibly cleaner,
+but a customer cannot wait minutes, and the test suite took 8 minutes. Revisit on the real
+server hardware: the choice is one config value.
+
 ## 2026-12-03 — Background model runs on a head-and-shoulders crop, padded not squashed
 **What:** We cut a box around the face (1.6 face widths on each side, 1.0 face heights above,
 1.6 below; numbers in `config.py`). We shrink it so its long side is 1024 px, pad it to the

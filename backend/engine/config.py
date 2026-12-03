@@ -19,7 +19,9 @@ MIN_TRACKING_CONFIDENCE = 0.5        # only used in video mode; kept for complet
 
 # ---- Background removal (engine/background.py) ------------------------------
 # Which model to use. Both are rembg's ONNX exports, downloaded by scripts/download_models.py.
-BG_MODEL = "birefnet-portrait"
+# isnet-general-use: ~2 s per photo on a laptop CPU. birefnet-portrait: cleaner hair edges
+# but ~2.5 min per photo on the same CPU, so it is an option, not the default (see DECISIONS).
+BG_MODEL = "isnet-general-use"
 
 # Per model: file, and the input normalisation the model was trained with
 # (values copied from rembg's session code so our output matches rembg's).
