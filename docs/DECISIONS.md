@@ -372,3 +372,42 @@ shirt counted as dark "background". The region itself was correct (whole photo, 
 refused). Beside and above the head is the background an office judges; below the chin it
 is mostly shoulders. After the fix: range 1.1, pass. The missed shoulder is a separate
 background-removal issue (for edit documents it would whiten that shoulder).
+## 2026-12-03 — head_touches_side: face at the side fails, hair only warns
+**What:** The check now also gets `face_side_gap`: the gap between the face landmarks
+(forehead, cheeks, chin; no hair, no ears) and the nearest side of each output, in face
+widths, measured on the output's own landmarks in verify. Below
+`head_side_face_margin_min` (0.02) it fails. Hair over `head_side_touch_max` with the face
+clear is a **warn**: "Some of your hair is cut off at the side — tie it back for a cleaner
+photo."
+**Why:** A cut-off face is not acceptable to an office; hair past the edge is a cosmetic
+problem the customer may choose to accept. On eu-schengen-visa dark_blue (hair 0.57, face
+gap 0.30) and tilted_smile (0.68, gap 0.16) now warn; tilted_smile still fails on pose.
+All 6 eval photos have face gaps of 0.16–0.31, so 0.02 is far from deciding any of them.
+
+## 2026-12-03 — Accuracy report (part 6)
+**What:** `scripts/accuracy_report.py` runs every labelled photo against one document per
+group (edits: eu-schengen-visa, no edits: us-passport) and writes `eval/report.html`.
+- Labels: `eval/labels.csv` (real photos, committed: names only) and
+  `eval/variants/labels.csv` (synthetic, from `scripts/make_variants.py`, gitignored with
+  the variants because they are real faces). Each row gives the expected verdict and the
+  full set of check ids expected to FAIL, per group.
+- Variant labels come from what was done to the photo (darkened → exposure, etc.) plus the
+  base photo's own label, never from running the checks; otherwise the report could not
+  catch a check being wrong. The engine is used only for geometry (face box, person mask).
+- Matching: an actual **warn counts as pass** (usable photo). Ids are normalised
+  (crop_space_top/left/right → crop_space; verify ids lose their file/output prefix). Per
+  check id: true pass, true fail, false fail, missed fail. A check expected to fail that
+  never ran is a missed fail ("not run").
+- Every mismatch is listed with the measured value next to its threshold.
+- The report never changes a threshold: tuning is a human decision, made from the report.
+
+**Why false fails count more than missed fails:** a false fail tells a customer whose photo
+is fine to retake it. They are paying for convenience, so being rejected for no reason
+breaks trust, and they may leave and not come back. A missed fail (a defect we let
+through) is still bad, but there are further chances to catch it: the customer sees the
+preview, and the office checks the photo. So the report shows "good photos rejected" first,
+in the biggest red tile, gives false fails their own red column, and sorts checks by false
+fails first. Its single "customer cost" number weights them 3 : 1 (`FALSE_FAIL_WEIGHT` in
+the script, not engine config: it scores the engine, it is not a threshold). This does not
+mean missed fails are ignored: a missed fail on a document rule can still mean a rejected
+application.
