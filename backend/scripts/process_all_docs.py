@@ -3,8 +3,10 @@ r"""Run one photo through the pipeline for EVERY document in the rules.
 From backend\:
     python scripts\process_all_docs.py <image> [--out eval\out]
 
-Writes eval\out\<slug>\ for each document (output files, <id>_debug.png, sheet.jpg,
-sheet.pdf, report.json) and prints one OK/FAIL line per document. The photo is analysed once
+Writes eval\out\<photo name>\<slug>\ for each document (output files, <id>_debug.png,
+sheet.jpg, sheet.pdf, report.json), so runs on different photos do not overwrite each other.
+<photo name> is the file name without its extension (classroom.jpg -> classroom). Prints one
+OK/FAIL line per document. The photo is analysed once
 (face + background, the slow part); each document then only crops, exports and verifies.
 eval\out is gitignored: it contains real faces.
 """
@@ -39,13 +41,15 @@ def main(argv: list[str] | None = None) -> int:
     analysis = analyse(image)
     print(f"analysed in {time.perf_counter() - t:.1f} s (includes loading the models)")
 
+    # One folder per photo, so a run on another photo never overwrites this one.
+    photo_dir = args.out / Path(args.image).stem
     failed = 0
     for slug, document in documents_from_disk().items():
         result = process_document(analysis, document, debug=not args.no_debug)
-        save_result(result, args.out / slug)
+        save_result(result, photo_dir / slug)
         print(summary_line(result))
         failed += not result.ok
-    print(f"\n{len(documents_from_disk()) - failed} OK, {failed} failed. Files in {args.out.resolve()}")
+    print(f"\n{len(documents_from_disk()) - failed} OK, {failed} failed. Files in {photo_dir.resolve()}")
     return 0 if failed == 0 else 1
 
 
