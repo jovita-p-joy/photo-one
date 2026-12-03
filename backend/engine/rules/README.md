@@ -19,6 +19,7 @@ that, the admin panel is the place to edit them.
 | `head.height_pct` | Allowed head height as % of the output height (engine uses this) |
 | `head.height_mm` | Official mm range when the source gives one (for reference / print) |
 | `head.allow_hair_crop` | Hair may run past the top edge if the head is the right size |
+| `head.eye_line_pct` | Optional `[min, max]`: eye-line height above the bottom edge, % of output height. Checked only when set (`null`/absent = not checked). |
 | `expression` | `smile_allowed`, `teeth_visible`, `mouth_closed` |
 | `glasses` | `not_allowed` \| `if_necessary` (no tint, no glare, frames clear of eyes) |
 | `head_covering` | `religious_or_medical` — face from chin to forehead and both edges must be visible |
@@ -28,6 +29,7 @@ that, the admin panel is the place to edit them.
 | `customer_tips[]` | Shown on the guidelines screen before capture |
 | `sources[]` | Official pages used, with the date checked |
 | `to_confirm[]` | Open questions. Non-empty → `needs_confirmation = true` in the DB |
+| `quality_overrides` | Optional `{name: number}`: replaces quality-check limits from `engine/config.py` `QUALITY` for this document only, e.g. `{"yaw_max_deg": 5}`. An unknown name is an error. |
 
 `height_pct` = `height_mm / output height_mm × 100`, rounded to 1 decimal.
 
@@ -35,6 +37,6 @@ that, the admin panel is the place to edit them.
 The API validates every file at startup (`engine/rules.py`) and refuses to start if one is
 wrong. Unknown fields are errors. It also checks that `height_pct` is 0–100 with min < max,
 that `height_mm` matches `height_pct` within 0.2 for each print output, and that
-`edits_allowed: false` documents have `background.target: null`. To check the files without
+`edits_allowed: false` documents have `background.target: null`, and that every `quality_overrides` key exists in `config.QUALITY`. To check the files without
 starting the server: `python -c "from engine.rules import load_rules; print(len(load_rules()))"`
 (run from `backend/`).

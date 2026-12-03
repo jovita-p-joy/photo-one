@@ -266,3 +266,74 @@ bit-for-bit).
 the tests run all 9: the ~3 s model step runs once instead of 9 times. The US rules measure
 the head to the top of the hair, which needs the person mask even though the background
 must not be changed.
+
+## 2026-12-03 — eyes_open combines three signals (EAR, eyeBlink, eyeLookDown)
+**What:** `check_eyes_open` uses (1) the eye-aspect ratio from six lid/corner landmarks per
+eye, (2) MediaPipe's `eyeBlink` blendshape, (3) its `eyeLookDown` blendshape; the more-closed
+eye counts. Fail if EAR < 0.12 or blink >= 0.60 alone; also fail if EAR < 0.18 (narrowed)
+AND (blink >= 0.40 OR look-down >= 0.45); one weak signal alone only warns.
+**Why:** No single signal separates the photos. On `eyes_half` (eyes visibly half closed)
+blink was only 0.23/0.37 in part 3 (0.44 after the refined landmark pass), below any blink
+threshold that a normal photo would not also trip; the fixture (eyes open but narrowed by a
+slight smile) has blink 0.31, look-down 0.43, EAR 0.20, while eyes_half has EAR 0.14, blink
+0.44, look-down 0.48. Lid geometry alone confuses narrowed-but-open eyes with half-closed
+ones; blendshapes alone miss half-closed ones. Requiring two signals to agree for the
+"half-closed" fail keeps the fixture passing and fails eyes_half. Margins are small
+(provisional, 5 photos): re-tune on the eval set.
+
+## 2026-12-03 — Roll fails only for documents without edits
+**What:** `check_pose`: yaw > 8° or pitch > 10° always fail. Roll (head tilt): for
+`edits_allowed: false` it fails above 4°; for `edits_allowed: true` it never fails and only
+warns above 15°.
+**Why:** Yaw and pitch cannot be fixed afterwards (the face is turned in 3-D). Roll can: the
+crop already straightens the photo about the eye midpoint when edits are allowed (part 4),
+so a tilted head gives a correct output. Rotating is an edit, so for no-edit documents
+(US, UK, Canada) the tilt stays in the photo and must fail. Above 15° the rotation is large
+(more resampling, more padded corners), so the customer is warned.
+
+## 2026-12-03 — A failed photo's files are still made, marked "preview"
+**What:** The verdict is the worst level over the quality checks, crop refusals and verify
+checks. If it is fail, the files and sheet are still produced, but the report says
+`status: "preview"` (`ok: false`); `"final"` only for pass/warn; `"none"` when no files
+could be made (no face, crop refused, size impossible). `verified` keeps part 4's meaning
+(the files themselves are right).
+**Why:** The customer should see what went wrong on their own photo (a watermarked preview
+next to "keep both eyes open" is clearer than a bare refusal), and staff can review a
+borderline fail. Keeping the status in the report — not deleting files — means later
+parts decide from one field: only `final` may be paid for and downloaded unwatermarked.
+Crop refusals still make nothing: for no-edit documents there are no pixels to make the
+missing part from.
+
+## 2026-12-03 — Graded Check (pass / warn / fail)
+**What:** `Check` now has `level` and `message` (was `passed`, `message_for_user`);
+`passed` is a property (`level != "fail"`), and `to_dict` still includes it.
+**Why:** Many problems are worth telling the customer about without rejecting the photo
+(slight smile, white top on a white background, a tilt we can straighten). One type for
+crop, verify and quality keeps the report uniform (CLAUDE.md rule 5).
+
+## 2026-12-03 — Quality thresholds: one dict in config, overridable per document
+**What:** All limits in `config.QUALITY` (provisional values, tuned on eval/photos and the
+fixture); a document may override keys with `"quality_overrides"` in its rule JSON;
+unknown keys stop start-up. Fixed measuring settings (blur sizes, colour families) are
+plain config constants, not overridable.
+**Why:** CLAUDE.md rule 7 (one place to tune against the eval set), while a country with
+a stricter rule (e.g. smaller tilt) can tighten it as data (rule 1), not code.
+
+## 2026-12-03 — Child relaxations via an age_group argument
+**What:** `process_document(..., age_group=None | "under_10" | "under_6" | "under_1")`; a
+younger group also gets the older groups' relaxations. A relaxed check never fails (fail →
+warn): eyes_open, gaze, expression, pose, head size, eye line. CLI `--age`.
+**Why:** The rules say what is relaxed but the engine cannot tell a child's age from the
+photo reliably; the customer states it when ordering. Downgrading to warn (not skipping)
+keeps the measurement visible in the report.
+
+## 2026-12-03 — Background and contrast measures
+**What:** Background (no-edit documents): background pixels inside the output's crop box,
+analysed at 480 px: texture (mean |luma − local average|), evenness (p95 − p5 of smoothed
+luma) and the median CIELAB colour against families in `config.BG_COLOUR_FAMILIES`.
+Contrast (replaced background): share of the person's edge ring (hair above the eyes,
+clothes below the chin, face excluded) within ΔE 24 of the new colour; warn at 40 %.
+**Why:** Every eval photo with a sofa or classroom behind the person had an evenness range
+of 70–180 vs ~0 for a plain wall, so the range does most of the work; texture catches
+patterns. For contrast, the white top on white measured 68 % vs 4 % for the fixture's
+patterned top. Contrast only warns, so a white hijab can never fail a photo (rule 6).
