@@ -87,6 +87,11 @@ used none of rembg's post-processing. This also avoids installing scikit-image, 
 (model step about 2 s). See `scripts/bench_bg.py`. BiRefNet's hair edges were visibly cleaner,
 but a customer cannot wait minutes, and the test suite took 8 minutes. Revisit on the real
 server hardware: the choice is one config value.
+**Update 2026-12-03 (part 3b), isnet only, same laptop, 4 photos:** mean 3.05 s per photo
+(was 3.70 s): model 1.92 s, cleanup 0.43 s (now includes edge refinement), colour-spill
+0.33 s (was 0.8–1.1 s, plus ~10 s on the first photo of a process). Model load 4.8 s once
+per process, now including the pymatting warm-up. Head-top confidence on the tilted photo
+0.51 → 0.75; the others unchanged (0.73–0.93).
 
 ## 2026-12-03 — Background model runs on a head-and-shoulders crop, padded not squashed
 **What:** We cut a box around the face (1.6 face widths on each side, 1.0 face heights above,
@@ -120,3 +125,78 @@ it onto white leaves a coloured halo. Unmixing fixes that, but it is only needed
 is fractional. Limiting it to the band means skin and clothes, which a passport office
 compares against the real face, are never altered by an estimate. The band keeps the
 change easy to reason about, and it is the only place the fix makes a visible difference.
+**Update 2026-12-03 (part 3b) — speed:** The step looked like it took 6.9 s. Timing two calls in
+one process showed that ~3–4 s of it is importing pymatting: numba loads pymatting's compiled
+functions from its on-disk cache (they are already `cache=True`; the 1st and 2nd call take
+the same time, so nothing is recompiled). The call itself took 0.4–0.6 s. Fixes: (1)
+`warm_up_foreground()` runs when the background model loads, so the one-off cost is part of
+start-up, not of a customer's photo. (2) pymatting runs only on the bounding box of the band
+plus 16 px, in float32, and is shrunk to at most 1024 px if the box is larger. Only the
+colour estimate is shrunk; alpha keeps full resolution. Result: ~0.3 s on the first and the
+second call.
+
+## 2026-12-03 — Solid mask interior
+**What:** Two rules in `clean_mask`. (1) An enclosed below-0.5 patch is filled if it is small
+(as before) **or** if the model's mean alpha in it is at least 0.15, whatever its size.
+(2) Every pixel more than 6 px (`INTERIOR_SOLID_PX`) inside the final outline gets alpha 1
+(OpenCV distance transform).
+**Why:** IS-Net left see-through patches on the neck and chest (alpha 0.3–0.9). On a white
+background they show as a washed-out body. A person is opaque, so only the outer edge band
+may be soft. Rule (1) catches a faint patch too big for the small-hole rule, while a real
+arm-to-body gap (alpha ≈ 0) stays background. The outline is taken *after* edge refinement,
+because refinement can move it a few px and the customer sees that final outline. Side
+effect: the edge band for the colour-spill fix shrank from ~35 % of the crop to ~2 %.
+
+## 2026-12-03 — Hair edge: guided filter on brightness, plus a halo rule
+**What:** `refine_edge` changes alpha only in the 6 px edge band, in two steps.
+(1) OpenCV's guided filter (`cv2.ximgproc`, already installed with opencv-contrib), with the
+photo's **brightness** as guide, radius 4, eps 1e-3. Its result is blended in by
+`var / (var + eps)` of the local brightness, so it only acts where the photo shows an edge.
+(2) Halo rule: for bright edge pixels (brightness ramp 0.70 → 0.80), estimate the nearby
+background colour B and person colour F, and project the pixel onto the line B→F:
+`alpha = (I−B)·(F−B)/|F−B|²`. Alpha may only go **down**, and never inside the face landmark
+hull.
+**Why:** The model's edge is a smooth blob, so hair strands are lost. A light wall or a
+ceiling light behind the hair leaves a bright fringe. Measured details behind the choices:
+- OpenCV's 3-channel guided filter returned the blur unchanged at eps ≤ 1e-3 when the
+  colours in a window lie on one line, which hair over a wall does (numerically unstable
+  3×3 solve). The 1-channel version matched a NumPy reference exactly.
+- Without the `var/(var+eps)` blend, on a wall in shadow (as dark as the hair) the filter
+  only smeared the edge outwards. That was visible as a dark fringe.
+- On a synthetic strand test (true alpha with 1 px strands, model alpha = that blurred),
+  the guided filter alone barely helps: the strands are gone from the model's alpha, and a
+  guided filter cannot invent correlation that is not there. The halo rule does the work
+  there: the wall between strands → alpha 0, the strands stay.
+- A hard brightness threshold left salt-and-pepper holes in an off-white wall, hence the
+  ramp. Person colour F is taken only from well inside the person, because the model
+  sometimes labels a strip of wall as person.
+- The face hull is protected so that light skin at the cheek edge can never be thinned:
+  rule 6 needs the whole face edge visible.
+Known limit: where the model labels a strip of wall more than ~6 px wide as person, the
+interior rule keeps it (classroom photo, upper-left of the hair). A better model
+(BiRefNet) or a wider band would be needed. Cost: ~0.2 s per photo (on the band's box,
+local colours at ¼ size).
+
+## 2026-12-03 — Crown estimate and head-top confidence in the face's own frame
+**What:** `face_axes` gives the eye midpoint, an "up" vector perpendicular to the eye line
+(the same line the roll angle is measured from), and eye-to-chin distance d along that up
+direction. Crown = eyes + K·d·up, converted to image (x, y). For the confidence, the hair top
+is also measured in the face's frame: the mask is rotated upright around the eyes and the
+same row rule is applied. Then `|hair height − K·d| / d` is compared.
+**Why:** For a pure roll the old `eye_y − K·(chin_y − eye_y)` gives the same crown *y*, but
+two things did depend on tilt: the divisor (`d·cos θ` instead of `d`), and comparing an
+axis-based crown with the image-topmost hair row. A tilted head's topmost image point lies
+higher than its top along the face axis. On the tilted eval photo (roll 14°), hair height
+was 1.20 d measured in image rows but 1.13 d along the axis, like the upright photos
+(1.04–1.14). Confidence went 0.51 → 0.75. `hair_top_y` itself stays an image row, because
+that is what cropping uses. Note for tuning: real hair heights of 1.04–1.14 d suggest
+`CROWN_K` slightly above 1.0; to be set on the eval set, not guessed.
+
+## 2026-12-03 — MediaPipe start-up notices hidden
+**What:** The landmarker is created with the process's stderr (fd 2) sent to the null
+device. `config.SILENCE_MEDIAPIPE_STARTUP_LOG` turns this off.
+**Why:** MediaPipe's C++ code prints harmless notices ("Feedback manager requires a model
+with a single signature inference…") straight to fd 2, and ignores `GLOG_minloglevel`
+(tested). All of them appear during creation and none per photo, so only creation is
+wrapped. A real failure still raises a normal Python exception, which is shown (tested with
+a corrupt model file).

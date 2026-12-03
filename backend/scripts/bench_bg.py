@@ -1,4 +1,4 @@
-"""Compare the background models on every photo in eval/photos.
+r"""Compare the background models on every photo in eval/photos.
 
 Usage (from backend/, PowerShell):
     python scripts\bench_bg.py [--photos eval\photos] [--out eval\bench] [--color "#FFFFFF"]
@@ -93,7 +93,7 @@ def main() -> int:
         get_bg_session(model)
         load_ms[model] = ms(t)
         print(f"\n{model}: loaded in {load_ms[model]} ms")
-        for i, (name, img) in enumerate(images.items()):
+        for name, img in images.items():
             t0 = time.perf_counter()
             bg = remove_background(img, faces[name], model)
             t = time.perf_counter()
@@ -106,9 +106,8 @@ def main() -> int:
             f = bg.flags
             rows.append({
                 "photo": name, "model": model, "total_ms": total,
-                "model_ms": bg.timing_ms["model"], "foreground_ms": fg_ms,
-                # pymatting compiles its code (numba) on its first call in a process.
-                "note": "includes pymatting warm-up" if i == 0 and model == models[0] else "",
+                "model_ms": bg.timing_ms["model"], "cleanup_ms": bg.timing_ms["cleanup"],
+                "foreground_ms": fg_ms,
                 "uncertain_edge": round(f.uncertain_edge_frac, 3),
                 "removed_blobs": round(f.removed_blob_frac, 3),
                 "face_fg": round(f.face_fg_frac, 3),
@@ -127,16 +126,19 @@ def main() -> int:
         w.writerows(rows)
 
     md = ["# Background model benchmark", "",
-          f"Background {args.color}. Model load time (once per process): "
+          f"Background {args.color}. Model load time (once per process, incl. pymatting warm-up): "
           + ", ".join(f"{m} {v / 1000:.1f} s" for m, v in load_ms.items()), ""]
     if rows:
         cols = list(rows[0])
         md += ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
         md += ["| " + " | ".join(str(r[c]) for c in cols) + " |" for r in rows]
-        md += ["", "## Mean time per photo (excluding warm-up rows)", "", "| model | total ms | model ms |", "|---|---|---|"]
+        # pymatting's one-off load is part of "model load" (warm_up_foreground), so every
+        # row is a normal per-photo time and all rows count.
+        keys = ("total_ms", "model_ms", "cleanup_ms", "foreground_ms")
+        md += ["", "## Mean time per photo", "", "| model | " + " | ".join(keys) + " |", "|---" * 5 + "|"]
         for m in models:
-            rs = [r for r in rows if r["model"] == m and not r["note"]] or [r for r in rows if r["model"] == m]
-            md.append(f"| {m} | {np.mean([r['total_ms'] for r in rs]):.0f} | {np.mean([r['model_ms'] for r in rs]):.0f} |")
+            rs = [r for r in rows if r["model"] == m]
+            md.append(f"| {m} | " + " | ".join(f"{np.mean([r[k] for r in rs]):.0f}" for k in keys) + " |")
     if skipped:
         md += ["", "## Skipped (no face)", ""] + [f"- {n}: {why}" for n, why in skipped.items()]
     (args.out / "bench.md").write_text("\n".join(md) + "\n", encoding="utf-8")
