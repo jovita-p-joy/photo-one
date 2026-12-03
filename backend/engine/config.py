@@ -20,6 +20,14 @@ MIN_TRACKING_CONFIDENCE = 0.5        # only used in video mode; kept for complet
 # Set to False when debugging MediaPipe itself.
 SILENCE_MEDIAPIPE_STARTUP_LOG = True
 
+# Second landmark pass on a portrait crop around the face (face.refine_face). On a wide photo
+# MediaPipe placed the chin ~4 % of eye-to-chin too high; on a crop framed like a passport
+# photo it lands on the chin edge (see DECISIONS). Crop: eye midpoint +/- this many eye-to-chin
+# distances vertically, width = height * aspect.
+FACE_REFINE = True
+FACE_REFINE_HALF_HEIGHT_D = 2.2
+FACE_REFINE_ASPECT = 0.78
+
 # ---- Background removal (engine/background.py) ------------------------------
 # Which model to use. Both are rembg's ONNX exports, downloaded by scripts/download_models.py.
 # isnet-general-use: ~2 s per photo on a laptop CPU. birefnet-portrait: cleaner hair edges

@@ -283,3 +283,52 @@ def measure_face(image: np.ndarray) -> FaceMeasurement:
         face=FaceData(box=boxes[main], key_points=kp, pose=pose, blendshapes=blendshapes, landmarks=pts),
         all_boxes=boxes,
     )
+
+
+def _shift_face(face: FaceData, dx: float, dy: float) -> FaceData:
+    """The same face with every point moved by (dx, dy): crop coordinates -> photo coordinates."""
+    def mv(p: Point) -> Point:
+        return Point(p.x + dx, p.y + dy)
+
+    kp = KeyPoints(**{k: mv(v) for k, v in vars(face.key_points).items()})
+    b = face.box
+    return FaceData(
+        box=Box(b.x + dx, b.y + dy, b.width, b.height),
+        key_points=kp,
+        pose=face.pose,  # angles do not change with a shift
+        blendshapes=face.blendshapes,
+        landmarks=[(x + dx, y + dy, z) for x, y, z in face.landmarks],
+    )
+
+
+def refine_face(image: np.ndarray, first: FaceMeasurement) -> FaceMeasurement:
+    """Measure the main face again on a portrait crop around it; points in photo coordinates.
+
+    Why: on a wide photo (e.g. 16:9 webcam) MediaPipe put the chin ~4 % of the eye-to-chin
+    distance too high, while on any crop framed like a passport photo it landed on the chin
+    edge (measured; see DECISIONS.md). Cropping needs the chin, and the verify step measures
+    the finished (portrait) photo, so both now see the face framed the same way.
+    face_count and all_boxes stay from the full photo: other people in it still count.
+    If the crop finds no face, the first measurement is returned unchanged.
+    """
+    if first.face is None:
+        return first
+    kp = first.face.key_points
+    ex, ey = (kp.left_eye.x + kp.right_eye.x) / 2, (kp.left_eye.y + kp.right_eye.y) / 2
+    d = max(abs(kp.chin.y - ey), 1.0)
+    half_h = config.FACE_REFINE_HALF_HEIGHT_D * d
+    half_w = half_h * config.FACE_REFINE_ASPECT
+    h, w = image.shape[:2]
+    # Clamped to the photo (no padding): the shift back to photo coordinates stays exact.
+    x0, x1 = max(0, int(ex - half_w)), min(w, int(ex + half_w))
+    y0, y1 = max(0, int(ey - half_h)), min(h, int(ey + half_h))
+    again = measure_face(np.ascontiguousarray(image[y0:y1, x0:x1]))
+    if again.face is None:
+        return first
+    return FaceMeasurement(
+        face_count=first.face_count,
+        image_width=first.image_width,
+        image_height=first.image_height,
+        face=_shift_face(again.face, x0, y0),
+        all_boxes=first.all_boxes,
+    )

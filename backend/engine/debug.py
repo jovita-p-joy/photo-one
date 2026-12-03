@@ -86,6 +86,45 @@ def draw_face_debug(image: np.ndarray, result: FaceMeasurement) -> np.ndarray:
     return out
 
 
+def draw_output_debug(rgb: np.ndarray, measured: dict, height_pct: tuple[float, float]) -> np.ndarray:
+    """The final output with the verify step's measurements drawn on it.
+
+    measured: from pipeline verify: top_y, chin_y, eye_y, eye_x, head_pct (output px).
+    Shaded band = where the head top may be for the head size to be allowed: between
+    chin - max% and chin - min% of the output height. The green head-top line must lie in it.
+    """
+    out = rgb.copy()
+    h, w = out.shape[:2]
+    scale = max(0.5, min(w, h) / 1000)
+    thick = max(1, int(round(2 * scale)))
+    small = scale * 0.6
+    chin = measured["chin_y"]
+    lo, hi = height_pct
+    band_top, band_bottom = chin - hi / 100 * h, chin - lo / 100 * h
+    y0, y1 = int(round(max(band_top, 0))), int(round(min(band_bottom, h)))
+    if y1 > y0:
+        # 35 % green tint over the band, so the photo stays visible under it.
+        region = out[y0:y1].astype(np.float32)
+        out[y0:y1] = np.clip(region * 0.65 + np.array(GREEN, np.float32) * 0.35, 0, 255).astype(np.uint8)
+
+    def hline(y: float, colour, label: str) -> None:
+        yi = int(round(min(max(y, 0), h - 1)))
+        cv2.line(out, (0, yi), (w - 1, yi), colour, thick, cv2.LINE_AA)
+        cv2.putText(out, label, (w - int(200 * scale), max(yi - 6, int(20 * scale))), FONT, small,
+                    colour, max(1, thick - 1), cv2.LINE_AA)
+
+    hline(measured["top_y"], GREEN if measured.get("head_ok") else RED, "head top")
+    hline(measured["eye_y"], YELLOW, "eyes")
+    hline(chin, CYAN, "chin")
+    cx = int(round(w / 2))  # centre line, to see whether the face is centred
+    cv2.line(out, (cx, 0), (cx, h - 1), GREY, max(1, thick - 1), cv2.LINE_AA)
+    _text_panel(out, [
+        f"head {measured['head_pct']:.1f}%  allowed {lo:g}-{hi:g}%",
+        f"top: {measured['top_source']}",
+    ], scale * 0.8, thick)
+    return out
+
+
 def draw_head_debug(composited: np.ndarray, face: FaceMeasurement, head, bg) -> np.ndarray:
     """Horizontal lines for hair top, crown estimate, eye line and chin on the cut-out photo,
     plus the crop box the model ran on and the quality flags.
