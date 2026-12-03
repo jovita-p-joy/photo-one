@@ -67,3 +67,46 @@ and do not install `opencv-python-headless`.
 installed overwrites files and breaks imports unpredictably. Using mediapipe's own dependency
 gives exactly one OpenCV and a clean `pip check`. Cost: this build links against GUI libraries,
 so a Linux server (or Docker image) will need the `libgl1` system package installed.
+
+## 2026-12-03 — rembg's models via onnxruntime, without the rembg package
+**What:** We download rembg's ONNX exports of BiRefNet-portrait (default, `config.BG_MODEL`)
+and IS-Net general-use (for comparison) with `scripts/download_models.py`, md5-checked. We run
+them with `onnxruntime` (CPU) in `engine/background.py`, using the same input normalisation
+as rembg's session code. One session per model per process, created on first use.
+**Why:** `rembg` requires `opencv-python-headless`, which would install a second OpenCV over
+our `opencv-contrib-python` (see the entry above). The part of rembg we need is about 30 lines
+(resize, normalise, run, sigmoid). We do our own cropping, clean-up and matting anyway, so we
+used none of rembg's post-processing. This also avoids installing scikit-image, pooch and jsonschema.
+
+## 2026-12-03 — Background model runs on a head-and-shoulders crop, padded not squashed
+**What:** We cut a box around the face (1.6 face widths on each side, 1.0 face heights above,
+1.6 below; numbers in `config.py`). We shrink it so its long side is 1024 px, pad it to the
+model's fixed 1024 × 1024 by repeating edge pixels, run the model, and upscale only the
+1-channel mask back. Everything outside the crop is background.
+**Why:** The model cost is fixed at 1024², so a smaller input region means the person fills
+more of those pixels and hair edges get more detail. Upscaling one mask channel is cheap
+compared with running the model at full size. Other people and objects far from the face
+never reach the model at all. Padding keeps the head's proportions; rembg squashes the image
+to a square instead. Risk: very big hair or a tall hat can reach the top of the crop. The
+`touches_crop_top` flag reports this, and the factor is in config.
+
+## 2026-12-03 — Keep only the face's connected region; fill only small holes
+**What:** After the model, we keep only the connected foreground region that overlaps the face
+landmarks most. Background pockets fully enclosed by the person are filled only if they are
+smaller than 2% of the face area. The edge is then softened with a ~1 px Gaussian.
+**Why:** A passport photo must show one person on a plain background. A second person, a
+chair back or a poster that the model also marked as "salient" is removed without any
+per-case rule. Small enclosed holes are model mistakes (a shiny forehead, an earring gap).
+Large ones, such as the gap between an arm and the body, are real background and must turn
+white. The removed area is reported as `removed_blob_frac`, so validation can warn
+when a lot was removed.
+
+## 2026-12-03 — Colour-spill fix only in the edge band
+**What:** `estimate_foreground` runs pymatting's `estimate_foreground_ml` on the crop. Its
+result replaces pixels only in a band 6 px either side of the person's outline (plus any pixel
+with alpha between 0 and 1). All other pixels keep their exact original values.
+**Why:** At a soft edge, such as hair, a pixel is a mix of person and old background. Pasting
+it onto white leaves a coloured halo. Unmixing fixes that, but it is only needed where alpha
+is fractional. Limiting it to the band means skin and clothes, which a passport office
+compares against the real face, are never altered by an estimate. The band keeps the
+change easy to reason about, and it is the only place the fix makes a visible difference.
