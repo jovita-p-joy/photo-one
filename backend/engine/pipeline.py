@@ -1,5 +1,6 @@
 """The whole engine for one photo and one document: measure -> background -> crop -> export
--> verify -> print sheet.
+-> verify -> print sheet -> quality checks (verdict pass/warn/fail; a failed photo's files
+are still made but marked status "preview", never "final").
 
     analyse(image)                    face, background mask, head top: the slow part (~3 s).
                                       It does not depend on the document, so it runs once
@@ -26,8 +27,8 @@ from PIL import Image
 
 from engine import config
 from engine.background import BackgroundResult, composite, estimate_foreground, parse_hex, remove_background
-from engine.checks import Check, all_passed
-from engine.crop import CropFailure, apply_crop, compute_crop
+from engine.checks import Check, all_passed, run_checks, verdict
+from engine.crop import CropFailure, CropPlan, apply_crop, compute_crop
 from engine.export import FileSizeError, Rendered, byte_limits, render_output, render_uncropped
 from engine.face import FaceMeasurement, measure_face, refine_face
 from engine.head import HeadTop, crown_point, hair_top, measure_head_top
@@ -79,14 +80,27 @@ class OutputReport:
 
 @dataclass
 class ProcessResult:
+    """ok / status / verdict:
+    - verified: every output was made and every verify check passed (the files are right).
+    - verdict:  worst level over the quality checks, crop refusals and verify checks.
+    - status:   "final"   files made and verdict is pass or warn: may be delivered;
+                "preview" files made but verdict is fail: shown watermarked to explain the
+                          problem, never delivered as the customer's photo;
+                "none"    no files could be made (no face, crop refused, size impossible).
+    - ok:       status == "final".
+    """
     document_slug: str
-    ok: bool                                       # every output made and every check passed
+    ok: bool
     failures: list[Check]                          # why nothing was produced (crop / size / face)
     outputs: list[Rendered] = field(default_factory=list)
     reports: list[OutputReport] = field(default_factory=list)
     sheet: Sheet | None = None
     analysis: dict = field(default_factory=dict)
-    debug: dict[str, np.ndarray] = field(default_factory=dict, repr=False)  # output id -> overlay
+    debug: dict[str, np.ndarray] = field(default_factory=dict, repr=False)  # name -> overlay image
+    verified: bool = False
+    quality: list[Check] = field(default_factory=list)
+    verdict: str = "fail"
+    status: str = "none"
 
     @property
     def files(self):
@@ -97,6 +111,10 @@ class ProcessResult:
         return {
             "document": self.document_slug,
             "ok": self.ok,
+            "status": self.status,
+            "verdict": self.verdict,
+            "checks": [c.to_dict() for c in self.quality],
+            "verified": self.verified,
             "failures": [c.to_dict() for c in self.failures],
             "input": self.analysis,
             "files": [f.to_dict() for f in self.files],
@@ -195,7 +213,7 @@ def _verify(rendered: Rendered, output: Output, document: Document, alpha_out: n
     rgb = _decode(first.data)
     h, w = rgb.shape[:2]
     m = measure_face(rgb)
-    measured: dict = {"file": first.filename, "face_count": m.face_count}
+    measured: dict = {"file": first.filename, "face_count": m.face_count, "width": w, "height": h}
     checks.append(Check.from_bool("one_face", m.face_count == 1, m.face_count, 1, RETAKE))
     if m.face is None:
         return checks, measured
@@ -243,12 +261,45 @@ def source_for(analysis: Analysis, document: Document) -> tuple[np.ndarray, tupl
     return analysis.image, (0, 0, 0)
 
 
-def process_document(analysis: Analysis, document: Document, debug: bool = False) -> ProcessResult:
-    """All outputs, verify report and print sheet for one document."""
+def _finish(result: ProcessResult, analysis: Analysis, document: Document, plans: list[CropPlan],
+            age_group: str | None, debug: bool) -> ProcessResult:
+    """Quality checks, verdict and status (see ProcessResult)."""
+    first = next((r for r in result.reports if r.cropped and "head_pct" in r.measured), None)
+    result.quality = run_checks(
+        analysis, document,
+        upscale=max((p.scale for p in plans), default=None),
+        measured=first.measured if first else None,
+        crop_box=plans[0].box if plans else None,
+        age_group=age_group,
+    )
+    verify_checks = [c for r in result.reports for c in r.checks]
+    result.verdict = verdict(result.quality + result.failures + verify_checks)
+    if not result.outputs:
+        result.status = "none"
+    else:
+        result.status = "preview" if result.verdict == "fail" else "final"
+    result.ok = result.status == "final"
+    if debug:
+        from engine.debug import draw_checks_debug
+
+        photo = result.outputs[0].rgb if result.outputs else analysis.image
+        result.debug["checks"] = draw_checks_debug(photo, result.quality, result.verdict, result.status)
+    return result
+
+
+def process_document(analysis: Analysis, document: Document, debug: bool = False,
+                     age_group: str | None = None) -> ProcessResult:
+    """All outputs, verify report, print sheet and quality checks for one document.
+
+    age_group: None (adult) or "under_10" / "under_6" / "under_1": applies the document's
+    child relaxations to the quality checks.
+    A failed quality verdict does NOT stop the files being made: they are marked "preview".
+    """
     result = ProcessResult(document.slug, ok=False, failures=[], analysis=analysis.to_dict())
+    plans: list[CropPlan] = []
     if analysis.face.face is None:
         result.failures.append(Check.from_bool("face_found", False, 0, 1, analysis.face.reason or RETAKE))
-        return result
+        return _finish(result, analysis, document, plans, age_group, debug)
 
     src, pad_rgb = source_for(analysis, document)
     source_size = (src.shape[1], src.shape[0])
@@ -261,6 +312,7 @@ def process_document(analysis: Analysis, document: Document, debug: bool = False
                 if isinstance(plan, CropFailure):
                     result.failures.extend(plan.checks)
                     continue
+                plans.append(plan)
                 rendered = render_output(apply_crop(src, plan, pad_rgb), output)
                 # The mask goes through the same crop + resize, so verify can find the hair
                 # top in the output with the output's own landmarks.
@@ -284,19 +336,20 @@ def process_document(analysis: Analysis, document: Document, debug: bool = False
     if result.failures:
         # A document is all or nothing: a customer cannot use half of it.
         result.outputs.clear()
-        return result
+        return _finish(result, analysis, document, plans, age_group, debug)
 
     prints = [(o, r) for o in document.outputs for r in result.outputs if r.output_id == o.id and o.kind == "print"]
     if prints:
         out, rendered = prints[0]
         result.sheet = make_sheet(rendered.rgb, out, document)
-    result.ok = all(all_passed(r.checks) for r in result.reports)
-    return result
+    result.verified = all(all_passed(r.checks) for r in result.reports)
+    return _finish(result, analysis, document, plans, age_group, debug)
 
 
-def process(image, document_slug: str, debug: bool = False, model: str | None = None) -> ProcessResult:
+def process(image, document_slug: str, debug: bool = False, model: str | None = None,
+            age_group: str | None = None) -> ProcessResult:
     """One photo (RGB array, path or bytes) -> one document's files and report."""
     document = get_document(document_slug)
     if not isinstance(image, np.ndarray):
         image = load_image(image)
-    return process_document(analyse(image, model), document, debug=debug)
+    return process_document(analyse(image, model), document, debug=debug, age_group=age_group)

@@ -125,6 +125,52 @@ def draw_output_debug(rgb: np.ndarray, measured: dict, height_pct: tuple[float, 
     return out
 
 
+LEVEL_COLOURS = {"pass": GREEN, "warn": (255, 160, 0), "fail": RED}
+
+
+def _short(v) -> str:
+    """Compact text for a check's value or threshold."""
+    if isinstance(v, dict):
+        return " ".join(f"{k}={_short(x)}" for k, x in v.items())
+    if isinstance(v, (list, tuple)):
+        return "[" + ",".join(_short(x) for x in v) + "]"
+    if isinstance(v, float):
+        return f"{v:.3g}"
+    return str(v)
+
+
+def draw_checks_debug(photo: np.ndarray, checks, verdict: str, status: str = "") -> np.ndarray:
+    """The photo on the left; on the right one line per quality check: a coloured dot
+    (green pass / amber warn / red fail), the id, and value vs threshold. Verdict on top.
+    The message is printed under each non-pass check."""
+    panel_h = 1000
+    s = panel_h / photo.shape[0]
+    left = cv2.resize(photo, (max(1, round(photo.shape[1] * s)), panel_h), interpolation=cv2.INTER_AREA)
+    lines: list[tuple[str, tuple, str | None]] = []   # (text, dot colour, sub-line)
+    for c in checks:
+        # OpenCV's built-in fonts are ASCII only: swap the dash and apostrophe used in messages.
+        sub = (c.message.replace("—", "-").replace("’", "'")
+               if c.level != "pass" and c.message else None)
+        lines.append((f"{c.id}: {_short(c.value)}  (limit {_short(c.threshold)})", LEVEL_COLOURS[c.level], sub))
+    scale, thick = 0.55, 1
+    line_h = 30
+    panel_w = 1150
+    panel = np.full((panel_h, panel_w, 3), 255, np.uint8)
+    head = f"verdict: {verdict.upper()}" + (f"   status: {status}" if status else "")
+    cv2.putText(panel, head, (20, 40), FONT, 0.9, LEVEL_COLOURS.get(verdict, BLACK), 2, cv2.LINE_AA)
+    y = 85
+    for text, colour, sub in lines:
+        if y > panel_h - 10:
+            break
+        cv2.circle(panel, (30, y - 6), 9, colour, -1, cv2.LINE_AA)
+        cv2.putText(panel, text[:125], (50, y), FONT, scale, BLACK, thick, cv2.LINE_AA)
+        y += line_h
+        if sub:
+            cv2.putText(panel, sub[:140], (50, y - 6), FONT, scale * 0.85, (90, 90, 90), thick, cv2.LINE_AA)
+            y += line_h - 4
+    return np.hstack([left, panel])
+
+
 def draw_head_debug(composited: np.ndarray, face: FaceMeasurement, head, bg) -> np.ndarray:
     """Horizontal lines for hair top, crown estimate, eye line and chin on the cut-out photo,
     plus the crop box the model ran on and the quality flags.

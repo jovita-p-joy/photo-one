@@ -382,7 +382,9 @@ def test_verified_head_size_centring_and_one_face(fixture_run, slug):
         if rep.cropped:
             assert {"head_height_pct", "face_centred"} <= ids
             assert lo <= rep.measured["head_pct"] <= hi
-    assert r.ok
+    # verified = the files are right. (ok also needs the quality verdict: the fixture's
+    # sofa background fails the no-edit documents' background check, see test_checks.py.)
+    assert r.verified
 
 
 @needs_photo
