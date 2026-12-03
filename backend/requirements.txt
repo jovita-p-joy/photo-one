@@ -17,3 +17,10 @@ opencv-contrib-python==5.1.0.95
 numpy==2.5.5
 # Image loading from path/bytes, with EXIF rotation applied.
 pillow==13.0.0
+# Runs the background-removal ONNX models (BiRefNet portrait / IS-Net) on the CPU.
+# We use rembg's models but not the rembg package: it requires opencv-python-headless,
+# which clashes with opencv-contrib-python above (see docs/DECISIONS.md).
+onnxruntime==1.32.0
+# Foreground colour estimation at the cut-out edge, so no halo of the old background
+# remains (estimate_foreground_ml). Pulls in numba + scipy.
+pymatting==1.1.16

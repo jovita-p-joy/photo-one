@@ -11,6 +11,10 @@ storage/
 # MediaPipe model files: downloaded by backend/scripts/download_models.py
 backend/engine/models/*.task
 backend/engine/models/*.part
+# Background-removal ONNX models (BiRefNet ~900 MB, IS-Net ~170 MB): same script
+backend/engine/models/*.onnx
+# Background benchmark output contains real faces (privacy)
+**/eval/bench/
 # Real face photos used by tests: never committed (privacy)
 backend/tests/fixtures/*.jpg
 backend/tests/fixtures/*.jpeg
