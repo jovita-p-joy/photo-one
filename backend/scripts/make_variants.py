@@ -104,11 +104,20 @@ def downscale(img: np.ndarray, factor: float) -> np.ndarray:
 
 
 def side_light(img: np.ndarray, face) -> np.ndarray:
-    """Multiply by a horizontal ramp: 0.35 at the face's image-left edge, 1.0 at its right
-    edge, flat beyond. Like a lamp on one side."""
+    """Multiply by a horizontal ramp across the face box: 0.35 on one edge, 1.0 on the
+    other, flat beyond. Like a lamp on one side.
+    The ramp darkens the side that is ALREADY darker (mean brightness of each half of the
+    face box): darkening the brighter side could even the light out instead (classroom.jpg
+    is darker on the image right)."""
     b = face.box
+    x0, x1 = int(max(b.x, 0)), int(min(b.x + b.width, img.shape[1]))
+    y0, y1 = int(max(b.y, 0)), int(min(b.y + b.height, img.shape[0]))
+    mid = (x0 + x1) // 2
+    face_luma = img[y0:y1].mean(axis=2)
+    left_darker = face_luma[:, x0:mid].mean() <= face_luma[:, mid:x1].mean()
     x = np.arange(img.shape[1], dtype=np.float32)
-    ramp = np.interp(x, [b.x, b.x + b.width], [0.35, 1.0]).astype(np.float32)
+    ends = [0.35, 1.0] if left_darker else [1.0, 0.35]
+    ramp = np.interp(x, [b.x, b.x + b.width], ends).astype(np.float32)
     return np.clip(img.astype(np.float32) * ramp[None, :, None], 0, 255).astype(np.uint8)
 
 
