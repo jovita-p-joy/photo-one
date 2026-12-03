@@ -178,6 +178,24 @@ def test_background_colour_must_be_accepted():
     assert gb.level == "pass" and "cream" in gb.value["families"]
 
 
+def test_background_pure_white_passes_and_navy_fails():
+    white, alpha = _wall((255, 255, 255))
+    assert checks.check_background(white, alpha, BOX, ["white", "off_white"], T).level == "pass"
+    navy, alpha = _wall((20, 30, 70))
+    c = checks.check_background(navy, alpha, BOX, ["white", "off_white"], T)
+    assert c.level == "fail" and c.value["families"] == []
+
+
+def test_background_ignores_rows_below_the_chin():
+    """A shoulder the mask missed (eval perfect.jpg) sits below the chin: it must not count
+    as background."""
+    img, alpha = _wall((255, 255, 255))
+    img[220:, 300:] = (120, 190, 210)                # light-blue shirt, alpha 0 (mask missed it)
+    assert checks.check_background(img, alpha, BOX, ["white"], T).level == "fail"
+    c = checks.check_background(img, alpha, BOX, ["white"], T, bottom_y=200)
+    assert c.level == "pass" and c.value["region"] == [0, 0, 400, 200]
+
+
 def test_background_hidden_by_the_person_fails():
     img = np.full((300, 400, 3), 245, np.uint8)
     alpha = np.ones((300, 400), np.float32)          # person fills the frame
@@ -330,19 +348,23 @@ def test_face_touching_the_side_fails_framing(fx):
     assert checks.check_framing_side(fx.face, fx.image.shape[1], T).level == "pass"
 
 
-def test_head_side_touch_measures_only_the_upper_head():
+def test_head_side_touch_counts_head_rows_only_and_solid_hair_only():
     from engine.pipeline import head_side_touch
 
     alpha = np.zeros((1000, 800), np.float32)
-    alpha[100:900, 200:600] = 1.0                    # head, clear of both sides
-    alpha[700:900, 600:] = 1.0                       # hair beside the neck, touching the right side
-    # rows 100 (top) .. 400 + 0.5 * (800 - 400) = 600: the low hair is outside them
+    alpha[100:800, 200:600] = 1.0                    # head (top 100, chin 800), clear of both sides
+    alpha[800:1000, 600:] = 1.0                      # long hair on the shoulder, below the chin
     assert head_side_touch(alpha, top_y=100, eye_y=400, chin_y=800) == {"left": 0.0, "right": 0.0}
-    alpha[300:400, 600:] = 1.0                       # an ear / bun at eye level touching the right
-    got = head_side_touch(alpha, top_y=100, eye_y=400, chin_y=800)
-    assert got["left"] == 0.0 and got["right"] == pytest.approx(100 / 500)
-    assert checks.check_head_touches_side(got, T).level == "fail"
-    assert checks.check_head_touches_side({"left": 0.01, "right": 0.0}, T).level == "pass"  # stray hairs
+    alpha[300:700, 600:] = 0.3                       # thin wisps (alpha < 0.5) do not count
+    assert head_side_touch(alpha, top_y=100, eye_y=400, chin_y=800)["right"] == 0.0
+    alpha[500:700, 600:] = 1.0                       # solid hair on 200 of the 700 head rows
+    some = head_side_touch(alpha, top_y=100, eye_y=400, chin_y=800)
+    assert some["right"] == pytest.approx(200 / 700, abs=1e-4)
+    assert checks.check_head_touches_side(some, T).level == "pass"        # under the share limit
+    alpha[150:700, 600:] = 1.0                       # head / hair off the side for most of the head
+    most = head_side_touch(alpha, top_y=100, eye_y=400, chin_y=800)
+    assert most["right"] > T["head_side_touch_max"]
+    assert checks.check_head_touches_side(most, T).level == "fail"
 
 
 @needs_photo
@@ -363,13 +385,13 @@ def test_hair_out_to_the_side_fails_head_touches_side(fx):
 
     a, f = fx.analysis, fx.face
     alpha = a.bg.alpha.copy()
-    eye_y = int((f.key_points.left_eye.y + f.key_points.right_eye.y) / 2)
     x_face_right = int(f.box.x + f.box.width)
-    alpha[eye_y - int(0.4 * f.box.height):eye_y + int(0.2 * f.box.height), x_face_right:] = 1.0
+    # hair out to the right from the top of the head down to the chin
+    alpha[a.head.hair_top_y:int(f.key_points.chin.y), x_face_right:] = 1.0
     bun = dataclasses.replace(a, bg=dataclasses.replace(a.bg, alpha=alpha))
     r = process_document(bun, RULES["eu-schengen-visa"])
     c = next(c for c in r.quality if c.id == "head_touches_side")
-    assert c.level == "fail" and c.value["right"] > 0.3 and "side of the photo" in c.message
+    assert c.level == "fail" and c.value["right"] > 0.8 and "side of the photo" in c.message
     assert r.status == "preview"
 
 
@@ -516,3 +538,93 @@ def test_check_all_script(fx, monkeypatch, capsys, tmp_path):
     lines = capsys.readouterr().out.splitlines()
     assert len(lines) == 2 and lines[1].startswith("a.jpg") and "FAIL" in lines[1] and "background" in lines[1]
     assert "background" in csv_path.read_text(encoding="utf-8")
+
+
+# ------------------------------------------------------------ background on a real face
+
+
+def _on_background(fx, hex_colour):
+    """The fixture person cut out and placed on a plain colour: a synthetic photo with a
+    perfectly plain background (same face, same mask)."""
+    from engine.background import composite
+
+    a = fx.analysis
+    return dataclasses.replace(a, image=composite(a.image, a.bg.alpha, a.foreground, hex_colour))
+
+
+@needs_photo
+@pytest.mark.parametrize("slug", ["us-passport", "ca-passport"])
+def test_plain_white_background_passes_navy_fails(fx, slug):
+    """us-passport: the crop fits, so the output's crop box is checked. ca-passport: the crop
+    is refused on the fixture (TOO_TIGHT in test_pipeline), so the source photo around the
+    person is checked instead: the background verdict must not depend on the crop."""
+    from engine.pipeline import process_document
+
+    white = process_document(_on_background(fx, "#FFFFFF"), RULES[slug])
+    assert (slug == "ca-passport") == bool(white.failures)            # refused only for Canada
+    bg = next(c for c in white.quality if c.id == "background")
+    assert bg.level == "pass", bg.value
+    navy = process_document(_on_background(fx, "#1F2A44"), RULES[slug])
+    bg = next(c for c in navy.quality if c.id == "background")
+    assert bg.level == "fail" and bg.value["families"] == []
+
+
+# ------------------------------------------------------------ messages shown once
+
+
+def test_problems_lists_each_check_id_once():
+    from engine.pipeline import OutputReport, ProcessResult
+
+    move = Check("crop_space_top", "fail", 20, 0, "Move back so there is space above your head.")
+    face = Check("one_face", "fail", 2, 1, "Retake")
+    r = ProcessResult("x", ok=False, failures=[move, move],             # print + digital
+                      quality=[Check("contrast", "warn", 0.6, 0.4, "Wear darker clothing."), face])
+    r.reports = [OutputReport(o, "print", True, None, [face, Check("face_centred", "pass", 0, 0.03, "")], {})
+                 for o in ("print", "digital")]
+    got = r.problems()
+    assert [c.id for c in got] == ["contrast", "one_face", "crop_space_top"]
+    assert [m["id"] for m in r.report()["messages"]] == ["contrast", "one_face", "crop_space_top"]
+
+
+# ------------------------------------------------------------ eval photos (regression)
+# eval/photos is gitignored (real faces), so these run only where the photos exist.
+
+EVAL = Path(__file__).resolve().parent.parent / "eval" / "photos"
+needs_eval = pytest.mark.skipif(
+    not all((EVAL / f"{n}.jpg").exists() for n in ("classroom", "eyes_half", "eyes_closed", "perfect", "tilted_smile", "dark_blue"))
+    or not config.FACE_LANDMARKER_MODEL.exists(),
+    reason="needs backend/eval/photos (gitignored) and the models",
+)
+
+
+@pytest.fixture(scope="module")
+def eval_runs():
+    """Analyse each eval photo once (~3 s each)."""
+    from engine.image_io import load_image
+    from engine.pipeline import analyse
+
+    return {n: analyse(load_image(EVAL / f"{n}.jpg"))
+            for n in ("classroom", "eyes_half", "eyes_closed", "perfect", "tilted_smile", "dark_blue")}
+
+
+def _quality(eval_runs, name, slug, check_id):
+    from engine.pipeline import process_document
+
+    r = process_document(eval_runs[name], RULES[slug])
+    return next(c for c in r.quality if c.id == check_id)
+
+
+@needs_eval
+@pytest.mark.parametrize("name, level", [("classroom", "pass"), ("eyes_half", "pass"), ("eyes_closed", "pass"),
+                                         ("perfect", "pass"), ("tilted_smile", "fail")])
+def test_eval_head_touches_side_eu(eval_runs, name, level):
+    c = _quality(eval_runs, name, "eu-schengen-visa", "head_touches_side")
+    assert c.level == level, c.value
+
+
+@needs_eval
+@pytest.mark.parametrize("name, slug, level", [("perfect", "us-passport", "pass"), ("perfect", "ca-passport", "pass"),
+                                               ("dark_blue", "us-passport", "fail")])
+def test_eval_background(eval_runs, name, slug, level):
+    c = _quality(eval_runs, name, slug, "background")
+    assert c.level == level, c.value

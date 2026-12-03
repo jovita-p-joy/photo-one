@@ -168,9 +168,9 @@ def summary_line(result) -> str:
     """One line per document: verdict + status, head sizes, and what failed / warned."""
     heads = [f"{r.output_id} {r.measured['head_pct']:.1f}%" for r in result.reports if "head_pct" in r.measured]
     tag = f"{result.verdict.upper():5} {result.status:8}"
-    failed = result.failures + [c for r in result.reports for c in r.checks if not c.passed]
-    failed += [c for c in result.quality if c.level == "fail"]
-    warned = [c.id for c in result.quality if c.level == "warn"]
+    problems = result.problems()                  # each check id once, across all outputs
+    failed = [c for c in problems if c.level == "fail"]
+    warned = [c.id for c in problems if c.level == "warn"]
     parts = [f"head {', '.join(heads)}" if heads else ""]
     if failed:
         parts.append("failed: " + "; ".join(f"{c.id} ({c.message})" for c in failed))
@@ -207,8 +207,15 @@ def cmd_check(args: argparse.Namespace) -> int:
         return 1
     result = process_document(analyse(image, args.model), document, debug=bool(args.out), age_group=args.age)
     print(checks_table(result.quality))
-    for c in result.failures:  # crop refusals / no face: not quality checks, but the customer must know
-        print(f"FAIL   {c.id}: {c.message}")
+    quality_ids = {c.id for c in result.quality}
+    # Crop refusals / verify failures are not quality checks, but the customer must know;
+    # problems() lists each once even when print and digital both report it.
+    for c in result.problems():
+        if c.id not in quality_ids:
+            print(f"{c.level.upper():5}  {c.id}: {c.message}")
+    print("\nWhat the customer is told:")
+    for c in result.problems():
+        print(f"  - {c.message}")
     print(f"\nverdict: {result.verdict.upper()}   status: {result.status}   ({args.doc})")
     if args.out:
         Image.fromarray(result.debug["checks"]).save(args.out)

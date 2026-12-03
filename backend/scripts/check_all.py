@@ -55,9 +55,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{p.name.ljust(name_w)}  error: {e}")
             continue
         r = process_document(analyse(image), document, age_group=args.age)
-        failed = [c.id for c in r.quality if c.level == "fail"] + [c.id for c in r.failures]
-        failed += [c.id for rep in r.reports for c in rep.checks if not c.passed]
-        warned = [c.id for c in r.quality if c.level == "warn"]
+        problems = r.problems()                     # each check id once, across all outputs
+        failed = [c.id for c in problems if c.level == "fail"]
+        warned = [c.id for c in problems if c.level == "warn"]
         print(f"{p.name.ljust(name_w)}  {r.verdict.upper():7}  {r.status:7}  "
               f"{', '.join(failed) or '-'}" + (f"  / warn: {', '.join(warned)}" if warned else ""))
         if args.values:

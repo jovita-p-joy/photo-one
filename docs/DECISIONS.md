@@ -353,3 +353,22 @@ temples and ears. On eval: fixture passes for all 9 documents; classroom fails a
 tight head sizes (her hair really is wider than the frame); eyes_closed/eyes_half fail
 because the background model kept part of the sofa attached to the hair (a real cut-out
 problem, though the message names hair).
+## 2026-12-03 — head_touches_side revised: head top to chin, fail above 50 % of rows
+**What:** Rows from the head top to the chin (`HEAD_SIDE_ROWS_BELOW_EYES = 1.0`), mask
+alpha > 0.5, fail only when contact covers more than `head_side_touch_max` = 0.50 of
+those rows. Replaces the nose-level / 3 % version above.
+**Why:** At 3 % almost every long-haired photo failed at the tight head sizes. On
+eu-schengen-visa: eyes_half 0.20, eyes_closed 0.34, classroom 0.40, perfect 0 pass;
+tilted_smile 0.68 fails. Margin is modest (classroom on in-passport 0.44; dark_blue's
+large hair 0.57 fails). The nose-level row range separated slightly better (0.26 vs 0.64)
+and stays available via the config constant.
+
+## 2026-12-03 — Background checked only above the chin
+**What:** `check_background` measures background pixels in the output's crop box (or, when
+the crop is refused, the head-and-shoulders area around the person) and only above the chin.
+**Why:** perfect.jpg (pure 255 white) failed US/Canada with evenness range 62 (limit 40):
+the background model gave alpha 0 to her right shoulder (light lacy shirt on white), so the
+shirt counted as dark "background". The region itself was correct (whole photo, crop
+refused). Beside and above the head is the background an office judges; below the chin it
+is mostly shoulders. After the fix: range 1.1, pass. The missed shoulder is a separate
+background-removal issue (for edit documents it would whiten that shoulder).

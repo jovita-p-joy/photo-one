@@ -404,11 +404,15 @@ def background_message(accepted: list[str]) -> str:
 
 
 def check_background(image: np.ndarray, alpha: np.ndarray, box: tuple[int, int, int, int],
-                     accepted: list[str], t: dict) -> Check:
+                     accepted: list[str], t: dict, bottom_y: float | None = None) -> Check:
     """Edits NOT allowed: the real background stays, so it must already be right.
 
-    Looks only inside `box` (the area the output is cut from) at pixels that are clearly
-    background (alpha < BG_ALPHA_MAX) and a little away from the person. Three tests:
+    Looks only inside `box` (source px: the area the output is cut from, or the area around
+    the person when the crop was refused), above `bottom_y` (the chin), at pixels that are
+    clearly background (alpha < BG_ALPHA_MAX) and a little away from the person.
+    Why only above the chin: lower down the sides are mostly shoulders, and a shoulder the
+    mask missed (eval perfect.jpg: a light shirt on white, alpha 0) was counted as dark,
+    uneven "background". Beside and above the head is what the office sees. Three tests:
     - plain:  mean |luma - local average| (objects, patterns, edges) <= bg_texture_max
     - even:   p95 - p5 of heavily smoothed luma (shadow, light fall-off) <= bg_range_max
     - colour: the median colour is in one of the document's accepted families.
@@ -417,6 +421,9 @@ def check_background(image: np.ndarray, alpha: np.ndarray, box: tuple[int, int, 
     msg = background_message(accepted)
     h, w = image.shape[:2]
     x0, y0, x1, y1 = max(0, box[0]), max(0, box[1]), min(w, box[2]), min(h, box[3])
+    if bottom_y is not None:
+        y1 = max(y0 + 1, min(y1, int(round(bottom_y))))
+    region = [int(x0), int(y0), int(x1), int(y1)]
     img = image[y0:y1, x0:x1]
     al = alpha[y0:y1, x0:x1]
     s = config.BG_ANALYSIS_MAX_SIDE / max(img.shape[:2])
@@ -432,7 +439,7 @@ def check_background(image: np.ndarray, alpha: np.ndarray, box: tuple[int, int, 
     threshold = {"texture_max": t["bg_texture_max"], "range_max": t["bg_range_max"], "accepted": accepted}
     if frac < t["bg_min_frac"]:
         # Hardly any background visible (the person fills the frame): cannot judge it.
-        return Check("background", "fail", {"background_frac": _r(frac)}, threshold, msg)
+        return Check("background", "fail", {"background_frac": _r(frac), "region": region}, threshold, msg)
 
     y = luma(img).astype(np.float32)
     # Average luma of background pixels only around each pixel (normalised blur), so the
@@ -452,7 +459,8 @@ def check_background(image: np.ndarray, alpha: np.ndarray, box: tuple[int, int, 
     colour_ok = any(f in accepted for f in families)
     level: Level = "pass" if (texture <= t["bg_texture_max"] and spread <= t["bg_range_max"] and colour_ok) else "fail"
     value = {"texture": _r(texture, 2), "range": _r(spread, 1),
-             "lab": [_r(v, 1) for v in median], "families": families, "background_frac": _r(frac)}
+             "lab": [_r(v, 1) for v in median], "families": families, "background_frac": _r(frac),
+             "region": region}
     return Check("background", level, value, threshold, "" if level == "pass" else msg)
 
 
@@ -564,8 +572,11 @@ def run_checks(analysis, document, *, upscale: float | None = None, measured: di
         if replaced:
             checks.append(check_contrast(image, analysis.bg.alpha, face, document.background.target, t))
         elif not document.edits_allowed:
+            # The output's crop box; if the crop was refused (no box), the head-and-shoulders
+            # area the background model ran on: the source photo around the person.
             b = analysis.bg.crop_box
             box = crop_box or (int(b.x), int(b.y), int(b.x + b.width), int(b.y + b.height))
-            checks.append(check_background(image, analysis.bg.alpha, box, document.background.accepted, t))
+            checks.append(check_background(image, analysis.bg.alpha, box, document.background.accepted, t,
+                                            bottom_y=face.key_points.chin.y))
         checks.append(check_mask_quality(analysis.bg.flags.uncertain_edge_frac, t))
     return checks

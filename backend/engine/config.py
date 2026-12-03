@@ -214,9 +214,13 @@ QUALITY: dict[str, float] = {
     # framing: gap between face edge and the SOURCE photo's side, in face widths (a cheek cut
     # off by the camera frame)
     "side_margin_min": 0.05,
-    # head_touches_side: share of the upper head's rows (top to about the nose) in which hair / head reaches
-    # the OUTPUT's left or right edge; fail above. A few stray hairs stay under it.
-    "head_side_touch_max": 0.03,
+    # head_touches_side: share of the head's rows (head top to chin) in which the person mask
+    # (alpha > 0.5, so thin wisps do not count) reaches the OUTPUT's left or right edge; fail
+    # above. Long hair along the side of the face reaches the edge in some rows on most
+    # people at tight head sizes, so only contact along a large part of the head fails.
+    # Eval (eu-schengen-visa): eyes_half 0.20, eyes_closed 0.34, classroom 0.40 pass;
+    # tilted_smile (ear and hair off the side) 0.68 fails.
+    "head_side_touch_max": 0.50,
     # background (edits NOT allowed: the real background is checked)
     "bg_texture_max": 6.0,              # mean |luma - local average|: objects, patterns, edges
     "bg_range_max": 40.0,               # p95-p5 of smoothed luma: shadows, uneven light
@@ -231,7 +235,8 @@ QUALITY: dict[str, float] = {
 
 # Fixed measurement settings (not pass/fail limits, so not overridable per document).
 HEAD_SIDE_EDGE_FRAC = 0.005            # "touches the side" = mask within this share of the output width
-HEAD_SIDE_ROWS_BELOW_EYES = 0.5        # head_touches_side rows end this share of eye-to-chin below the eyes
+HEAD_SIDE_ROWS_BELOW_EYES = 1.0        # head_touches_side rows end this share of eye-to-chin below the
+                                       # eyes: 1.0 = at the chin (hair below the chin is ignored)
 SHARPNESS_FACE_WIDTH_PX = 256         # face resized to this width before the Laplacian
 CLIP_LUMA = 250                        # luma at or above this counts as clipped (washed out)
 BG_ANALYSIS_MAX_SIDE = 480             # background analysed at this size (speed; it is smooth)

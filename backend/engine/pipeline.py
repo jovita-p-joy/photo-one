@@ -106,6 +106,22 @@ class ProcessResult:
     def files(self):
         return [f for r in self.outputs for f in r.files]
 
+    def problems(self) -> list[Check]:
+        """Every warn/fail check, ONCE per check id: the same problem is found for each
+        output (e.g. crop_space_top for print and digital, one_face in every verify) but the
+        customer should read it once. Order: quality checks, crop refusals, verify checks;
+        the first one with an id is kept, upgraded to the worst level seen for that id."""
+        seen: dict[str, Check] = {}
+        for c in self.quality + self.failures + [c for r in self.reports for c in r.checks]:
+            if c.level == "pass":
+                continue
+            prev = seen.get(c.id)
+            if prev is None:
+                seen[c.id] = c
+            elif prev.level == "warn" and c.level == "fail":
+                seen[c.id] = Check(prev.id, "fail", prev.value, prev.threshold, prev.message)
+        return list(seen.values())
+
     def report(self) -> dict:
         """JSON-ready summary: input measurements, files, and every check with its numbers."""
         return {
@@ -114,6 +130,8 @@ class ProcessResult:
             "status": self.status,
             "verdict": self.verdict,
             "checks": [c.to_dict() for c in self.quality],
+            # what to tell the customer: each problem once (see problems())
+            "messages": [{"id": c.id, "level": c.level, "message": c.message} for c in self.problems()],
             "verified": self.verified,
             "failures": [c.to_dict() for c in self.failures],
             "input": self.analysis,
@@ -249,16 +267,16 @@ def _verify(rendered: Rendered, output: Output, document: Document, alpha_out: n
 
 
 def head_side_touch(alpha_out: np.ndarray, top_y: float, eye_y: float, chin_y: float) -> dict[str, float]:
-    """Share of the upper head's rows (in the OUTPUT) where the person mask reaches the
-    left / right edge of the output.
+    """Share of the head's rows (in the OUTPUT) where the person mask (alpha > 0.5) reaches
+    the left / right edge of the output.
 
     The head's width is not controlled by the crop (it scales by head HEIGHT), so wide hair,
     a bun or a turned head can run past the side edges. Measured on the output's own mask,
     so it covers hair and ears (the face landmarks do not).
     Rows: head top down to HEAD_SIDE_ROWS_BELOW_EYES of the eye-to-chin distance below the
-    eye line (about the nose: skull, temples and ears). Lower rows are left out: at the
-    tight head sizes (e.g. 75 % of 45 mm) long hair falling beside the neck reaches the
-    sides on almost everyone, and shoulders are meant to.
+    eye line (1.0 = the chin). Hair below the chin and the shoulders are ignored: they are
+    meant to reach the sides. Thin wisps are mostly alpha < 0.5, and the check only fails
+    when contact covers more than head_side_touch_max of these rows.
     """
     h, w = alpha_out.shape
     y_end = eye_y + config.HEAD_SIDE_ROWS_BELOW_EYES * (chin_y - eye_y)
