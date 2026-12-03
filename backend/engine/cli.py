@@ -3,7 +3,8 @@
 From backend/:
     python -m engine.cli face <image> [--out debug.png]
     python -m engine.cli bg <image> --color "#FFFFFF" --out result.png [--model isnet-general-use]
-    python -m engine.cli process <image> --doc <slug> --out-dir <folder> [--no-debug]
+    python -m engine.cli process <image> --doc <slug> --out-dir <folder> [--no-debug] [--age under_1]
+    python -m engine.cli check <image> --doc <slug> [--age under_1] [--out checks_debug.png]
 """
 from __future__ import annotations
 
@@ -164,14 +165,55 @@ def save_result(result, out_dir: Path) -> list[Path]:
 
 
 def summary_line(result) -> str:
-    """One line per document: OK, or which checks failed and what the customer is told."""
-    if result.ok:
-        heads = [f"{r.output_id} {r.measured['head_pct']:.1f}%" for r in result.reports if "head_pct" in r.measured]
-        copies = f", sheet {result.sheet.copies} copies" if result.sheet else ""
-        return f"OK    {result.document_slug}: head {', '.join(heads) or 'n/a'}{copies}"
-    failed = result.failures or [c for r in result.reports for c in r.checks if not c.passed]
-    why = "; ".join(f"{c.id}={c.value} ({c.message})" for c in failed)
-    return f"FAIL  {result.document_slug}: {why}"
+    """One line per document: verdict + status, head sizes, and what failed / warned."""
+    heads = [f"{r.output_id} {r.measured['head_pct']:.1f}%" for r in result.reports if "head_pct" in r.measured]
+    tag = f"{result.verdict.upper():5} {result.status:8}"
+    failed = result.failures + [c for r in result.reports for c in r.checks if not c.passed]
+    failed += [c for c in result.quality if c.level == "fail"]
+    warned = [c.id for c in result.quality if c.level == "warn"]
+    parts = [f"head {', '.join(heads)}" if heads else ""]
+    if failed:
+        parts.append("failed: " + "; ".join(f"{c.id} ({c.message})" for c in failed))
+    if warned:
+        parts.append("warn: " + ", ".join(warned))
+    return f"{tag} {result.document_slug}: " + "  ".join(p for p in parts if p)
+
+
+def checks_table(checks) -> str:
+    """The quality checks as an aligned text table: LEVEL  id  value  threshold  message."""
+    from engine.debug import _short
+
+    rows = [("LEVEL", "CHECK", "VALUE", "LIMIT", "MESSAGE")]
+    rows += [(c.level.upper(), c.id, _short(c.value), _short(c.threshold), c.message) for c in checks]
+    widths = [max(len(r[i]) for r in rows) for i in range(4)]
+    return "\n".join("  ".join(r[i].ljust(widths[i]) for i in range(4)) + "  " + r[4] for r in rows)
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    """Quality checks for one photo and one document, as a table (no files written, except
+    the optional --out debug image)."""
+    from engine.image_io import ImageLoadError, load_image
+    from engine.pipeline import analyse, get_document, process_document
+
+    try:
+        document = get_document(args.doc)
+    except KeyError:
+        print(f"error: unknown document '{args.doc}'", file=sys.stderr)
+        return 2
+    try:
+        image = load_image(args.image)
+    except ImageLoadError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    result = process_document(analyse(image, args.model), document, debug=bool(args.out), age_group=args.age)
+    print(checks_table(result.quality))
+    for c in result.failures:  # crop refusals / no face: not quality checks, but the customer must know
+        print(f"FAIL   {c.id}: {c.message}")
+    print(f"\nverdict: {result.verdict.upper()}   status: {result.status}   ({args.doc})")
+    if args.out:
+        Image.fromarray(result.debug["checks"]).save(args.out)
+        print(f"debug image saved to {Path(args.out).resolve()}", file=sys.stderr)
+    return 1 if result.verdict == "fail" else 0
 
 
 def cmd_process(args: argparse.Namespace) -> int:
@@ -190,7 +232,7 @@ def cmd_process(args: argparse.Namespace) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 1
     t = time.perf_counter()
-    result = process_document(analyse(image, args.model), document, debug=not args.no_debug)
+    result = process_document(analyse(image, args.model), document, debug=not args.no_debug, age_group=args.age)
     seconds = time.perf_counter() - t
     paths = save_result(result, Path(args.out_dir))
     print(json.dumps(_round(result.report()), indent=2, ensure_ascii=False))
@@ -222,7 +264,18 @@ def main(argv: list[str] | None = None) -> int:
     proc.add_argument("--out-dir", required=True, help="folder for the files, sheet, debug images and report.json")
     proc.add_argument("--no-debug", action="store_true", help="do not save <output>_debug.png overlays")
     proc.add_argument("--model", default=None, help="background model (default: config.BG_MODEL)")
+    proc.add_argument("--age", choices=["under_10", "under_6", "under_1"], default=None,
+                      help="the person's age group, to apply the document's child relaxations")
     proc.set_defaults(func=cmd_process)
+
+    chk = sub.add_parser("check", help="run the photo quality checks for one document and print them")
+    chk.add_argument("image", help="path to a JPEG/PNG photo")
+    chk.add_argument("--doc", required=True, help="document slug, e.g. in-passport")
+    chk.add_argument("--age", choices=["under_10", "under_6", "under_1"], default=None,
+                     help="the person's age group, to apply the document's child relaxations")
+    chk.add_argument("--out", help="save the checks debug image (photo + coloured check list)")
+    chk.add_argument("--model", default=None, help="background model (default: config.BG_MODEL)")
+    chk.set_defaults(func=cmd_check)
 
     args = parser.parse_args(argv)
     return args.func(args)
