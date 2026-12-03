@@ -200,3 +200,69 @@ with a single signature inference…") straight to fd 2, and ignores `GLOG_minlo
 (tested). All of them appear during creation and none per photo, so only creation is
 wrapped. A real failure still raises a normal Python exception, which is shown (tested with
 a corrupt model file).
+
+## 2026-12-03 — No padding when edits are not allowed: refuse with a "move back" message
+**What:** When the crop for a document with `edits_allowed: false` reaches outside the photo
+(by more than `CROP_EDGE_TOLERANCE_PX` = 1 px of rounding), `compute_crop` returns a
+`CropFailure`. It holds one failed check per short side, e.g. `crop_space_top`, value = px
+missing, and "Move back so there is space above your head." With edits allowed, the
+missing area is filled with `background.target`. Straightening (rotating by the eye-line
+roll) is also only done with edits allowed.
+**Why:** For these documents (UK, Canada, US) the photo must be what the camera took: only
+cropping and resizing. Padding adds pixels that were never photographed. On a non-uniform
+wall that shows as a visible band, and it is an edit either way. A refusal with a concrete
+instruction gets a usable retake, while a padded photo could be rejected after the customer
+has paid. On the test photo this refuses `ca-passport` (37 px short at the top). The crop
+could fit by moving down 37 px, putting the head top at ~0.35 of the leftover space instead
+of 0.42. That would be a rule change (`HEAD_TOP_MARGIN_SHARE` as a range, not a point),
+so it is not done silently.
+
+## 2026-12-03 — JPEG size: binary search on quality; strict reading of "KB"
+**What:** `encode_jpeg_to_size` finds the HIGHEST quality in 40–95 whose file is <= max_kb
+(about 6 encodes), then checks min_kb. `max_kb` is read as x1000 bytes and `min_kb` as x1024,
+the stricter meaning of each. crop: false outputs (UK digital) that cannot meet max_kb are
+shrunk in 10 % steps, never below the minimum size. All files carry an sRGB ICC profile.
+Input photos with another profile (e.g. Display P3) are converted to sRGB on load.
+**Why:** File size grows with quality, so binary search gives the best-looking file that
+passes. A fixed quality would be too big for some photos (US digital: 240 KB at 1200 px
+needed quality 93 on the test photo) and needlessly low for others. Offices do not say whether 1 KB is 1000
+or 1024 bytes, and a file that passes under both readings passes either upload form. Some
+offices ask for sRGB (US: "sRGB 24-bit"). The tag must match the pixels, hence the
+conversion on load.
+
+## 2026-12-03 — Verify every output from its own file
+**What:** After export, each output's first file (the JPEG) is decoded and measured again:
+`measure_face` on the result, head % (hair top: the person mask put through the same crop
+and resize, searched with the NEW landmarks; crown: from the new landmarks), eye midpoint
+within 3 % of the centre (`VERIFY_CENTRE_TOL`), exactly one face, and the pixel size, DPI
+tag and byte size read back from the file. Each is a structured check in the report. A
+document is all or nothing: if any output cannot be made, no files are returned.
+**Why:** The crop is computed from the source photo's numbers; the customer receives the
+file. Measuring the file catches errors in the crop maths, the rotation, the resize or the
+encoder that a check on our own intermediate numbers would repeat rather than catch. It
+costs ~20 ms per output (one landmark pass). It already found a real problem (next entry).
+
+## 2026-12-03 — Second landmark pass on a portrait crop (face.refine_face)
+**What:** `analyse` measures the face on the full photo, then again on a crop around it
+(eye midpoint ± 2.2 eye-to-chin distances high, width 0.78 × height, clamped to the
+photo), and uses the second result shifted back to photo coordinates. face_count stays from
+the full photo. `config.FACE_REFINE` turns it off.
+**Why:** The verify step found every output's head 1.3–3.3 points larger than the crop
+aimed for. On the 16:9 fixture, eye-to-chin measured on the full frame was 4–5 % shorter
+than on ANY portrait crop of the same face (15 crops: 5 framings x 3 sizes;
++3.5 % to +5.7 %). Rescaling the whole photo changed it by only ±1 %. A zoomed overlay showed the crop's chin point on
+the chin edge and the full-frame one ~11 px (of ~250) too high. Crown-based documents
+double the error (head = 2 × eye-to-chin with `CROWN_K` = 1). With the second pass,
+verified head % is within 0.5 points of the target for all 8 documents that fit. Cost:
+one extra landmark run (~20 ms). Head-top confidence on the fixture went 0.93 → 0.97.
+
+## 2026-12-03 — Analyse once per photo; the mask is computed even when edits are not allowed
+**What:** `pipeline.analyse` (face, background mask, foreground colours, head top) does not
+depend on the document. `process_document` then crops, exports and verifies per document
+(~0.5 s). The background model runs for `edits_allowed: false` documents too, but its
+result only measures the hair top; the output keeps the original pixels (tested
+bit-for-bit).
+**Why:** A customer may order several documents from one photo, and `process_all_docs` and
+the tests run all 9: the ~3 s model step runs once instead of 9 times. The US rules measure
+the head to the top of the hair, which needs the person mask even though the background
+must not be changed.
