@@ -297,3 +297,182 @@ def test_sheet_layout_and_files(slug, copies):
     grey = np.all(sheet.rgb == config.SHEET_CUT_MARK_RGB, axis=2)
     assert grey.sum() > 0                                # cut marks drawn
     assert sheet.label == f"Photo One · {doc.name} · {out.width_mm:g}x{out.height_mm:g} mm"
+
+
+# ------------------------------------------------------------ real photo, all documents
+
+needs_photo = pytest.mark.skipif(
+    not (FIXTURE.exists() and config.FACE_LANDMARKER_MODEL.exists()
+         and config.BG_MODELS[config.BG_MODEL]["file"].exists()),
+    reason=(f"Needs {FIXTURE.name} (see fixtures/README.md) and the models: "
+            "run `python scripts/download_models.py` from backend/"),
+)
+
+SLUGS = sorted(RULES)
+# On the fixture (16:9 webcam, head near the top) the Canadian passport does not fit: its
+# head is only ~48 % of a 70 mm photo, so it needs much more space above the head than the
+# others, and edits are not allowed, so we must not pad. 37 px are missing at the top. The
+# correct result is a refusal with the "move back" message, which is what is tested for it.
+TOO_TIGHT_ON_FIXTURE = {"ca-passport"}
+
+
+@pytest.fixture(scope="module")
+def fixture_run():
+    """Analyse the fixture once (~3 s + model load), then every document (~0.5 s each)."""
+    from engine.image_io import load_image
+    from engine.pipeline import analyse, process_document
+
+    image = load_image(FIXTURE)
+    analysis = analyse(image)
+    results = {slug: process_document(analysis, RULES[slug]) for slug in SLUGS}
+    return SimpleNamespace(image=image, analysis=analysis, results=results)
+
+
+def _made(fixture_run, slug):
+    """The result for a document that should have been produced."""
+    if slug in TOO_TIGHT_ON_FIXTURE:
+        pytest.skip(f"{slug} is refused on this fixture (see TOO_TIGHT_ON_FIXTURE)")
+    r = fixture_run.results[slug]
+    assert not r.failures, [c.to_dict() for c in r.failures]
+    return r
+
+
+@needs_photo
+@pytest.mark.parametrize("slug", SLUGS)
+def test_every_file_has_exact_pixel_size(fixture_run, slug):
+    r = _made(fixture_run, slug)
+    doc = RULES[slug]
+    assert {f.output_id for f in r.files} == {o.id for o in doc.outputs}
+    for out in doc.outputs:
+        files = [f for f in r.files if f.output_id == out.id]
+        assert sorted(f.format for f in files) == sorted(out.formats)
+        for f in files:
+            size = Image.open(io.BytesIO(f.data)).size
+            if out.crop:
+                assert size == out.pixel_size(), f.filename
+            else:
+                assert size[0] >= out.pixel_size()[0] and size[1] >= out.pixel_size()[1]
+            if out.kind == "print":
+                img = Image.open(io.BytesIO(f.data))
+                assert tuple(round(v) for v in img.info["dpi"]) == (out.dpi, out.dpi)
+
+
+@needs_photo
+@pytest.mark.parametrize("slug", SLUGS)
+def test_file_sizes_inside_min_max(fixture_run, slug):
+    r = _made(fixture_run, slug)
+    for out in RULES[slug].outputs:
+        lo, hi = byte_limits(out)
+        for f in r.files:
+            if f.output_id == out.id and f.format == "jpg":
+                assert lo is None or len(f.data) >= lo
+                assert hi is None or len(f.data) <= hi
+
+
+@needs_photo
+@pytest.mark.parametrize("slug", SLUGS)
+def test_verified_head_size_centring_and_one_face(fixture_run, slug):
+    r = _made(fixture_run, slug)
+    lo, hi = RULES[slug].head.height_pct
+    for rep in r.reports:
+        failed = [c.to_dict() for c in rep.checks if not c.passed]
+        assert not failed, failed
+        ids = {c.id for c in rep.checks}
+        assert "one_face" in ids
+        if rep.cropped:
+            assert {"head_height_pct", "face_centred"} <= ids
+            assert lo <= rep.measured["head_pct"] <= hi
+    assert r.ok
+
+
+@needs_photo
+@pytest.mark.parametrize("slug", [s for s in SLUGS if not RULES[s].edits_allowed])
+def test_no_edit_documents_keep_the_original_pixels(fixture_run, slug):
+    """Background NOT replaced: each cropped output is exactly the untouched photo, cut and
+    resized (bit-identical to doing that by hand)."""
+    from engine.export import resize_lanczos
+
+    r = _made(fixture_run, slug)
+    a = fixture_run.analysis
+    for out in RULES[slug].outputs:
+        rendered = next(x for x in r.outputs if x.output_id == out.id)
+        if not out.crop:
+            continue
+        plan = compute_crop(a.face, a.head, RULES[slug], out)
+        assert plan.angle_deg == 0.0                     # no straightening either
+        expected = resize_lanczos(apply_crop(fixture_run.image, plan), out.pixel_size())
+        assert np.array_equal(rendered.rgb, expected)
+
+
+@needs_photo
+@pytest.mark.parametrize("slug", [s for s in SLUGS if RULES[s].edits_allowed])
+def test_edit_documents_get_the_new_background(fixture_run, slug):
+    r = _made(fixture_run, slug)
+    target = np.array([int(RULES[slug].background.target[i:i + 2], 16) for i in (1, 3, 5)])
+    for rendered in r.outputs:
+        # Top corners are background in a head-and-shoulders photo.
+        for x in (0, -1):
+            assert np.abs(rendered.rgb[0, x].astype(int) - target).max() <= 1
+
+
+@needs_photo
+def test_uk_digital_is_not_cropped(fixture_run):
+    r = _made(fixture_run, "gb-passport")
+    digital = next(x for x in r.outputs if x.output_id == "digital")
+    # The fixture is above the 600 x 750 minimum, so it is the whole photo, pixel for pixel.
+    assert np.array_equal(digital.rgb, fixture_run.image)
+    rep = next(x for x in r.reports if x.output_id == "digital")
+    assert not rep.cropped and any(c.id == "not_cropped" and c.passed for c in rep.checks)
+
+
+@needs_photo
+@pytest.mark.parametrize("slug", SLUGS)
+def test_print_sheet(fixture_run, slug):
+    r = _made(fixture_run, slug)
+    assert r.sheet is not None and r.sheet.copies >= 2
+    img = Image.open(io.BytesIO(r.sheet.jpeg))
+    assert img.size == (1800, 1200)
+    assert tuple(round(v) for v in img.info["dpi"]) == (300, 300)
+    assert r.sheet.pdf.startswith(b"%PDF")
+
+
+@needs_photo
+@pytest.mark.parametrize("slug", sorted(TOO_TIGHT_ON_FIXTURE))
+def test_tight_photo_is_refused_not_padded(fixture_run, slug):
+    r = fixture_run.results[slug]
+    assert not RULES[slug].edits_allowed
+    assert not r.ok and not r.files and r.sheet is None
+    assert [c.id for c in r.failures] == ["crop_space_top"]
+    assert r.failures[0].message_for_user == MOVE_BACK_MESSAGES["top"]
+
+
+@needs_photo
+def test_refined_face_keeps_count_and_photo_coordinates(fixture_run):
+    from engine.face import measure_face
+
+    first = measure_face(fixture_run.image)
+    refined = fixture_run.analysis.face
+    assert refined.face_count == first.face_count
+    assert (refined.image_width, refined.image_height) == (first.image_width, first.image_height)
+    # Same face, in photo coordinates: eyes within a few px (only the chin moved noticeably).
+    for name in ("left_eye", "right_eye"):
+        p, q = getattr(first.face.key_points, name), getattr(refined.face.key_points, name)
+        assert abs(p.x - q.x) < 5 and abs(p.y - q.y) < 5
+
+
+@needs_photo
+def test_cli_process(fixture_run, tmp_path, capsys, monkeypatch):
+    import json
+
+    from engine import pipeline
+    from engine.cli import main
+
+    # The CLI's wiring is what is tested here; reuse the module's analysis instead of running
+    # the background model a second time (several seconds).
+    monkeypatch.setattr(pipeline, "analyse", lambda image, model=None: fixture_run.analysis)
+    assert main(["process", str(FIXTURE), "--doc", "in-passport", "--out-dir", str(tmp_path)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["ok"] and report["document"] == "in-passport"
+    for name in ["print.jpg", "print.png", "digital.jpg", "print_debug.png", "digital_debug.png",
+                 "sheet.jpg", "sheet.pdf", "report.json"]:
+        assert (tmp_path / name).exists(), name
