@@ -1,0 +1,7 @@
+photo,edits_verdict,edits_failed,no_edits_verdict,no_edits_failed,note
+perfect.jpg,pass,,fail,crop_space,white wall; framed too tight to crop without padding
+classroom.jpg,pass,,fail,background,busy classroom behind
+eyes_closed.jpg,fail,eyes_open,fail,eyes_open background,sofa backrest behind head
+eyes_half.jpg,fail,eyes_open,fail,eyes_open background,sofa backrest behind head
+tilted_smile.jpg,fail,pose,fail,pose background,dark sofa behind; hair off the side = warn only
+dark_blue.jpg,fail,resolution,fail,background pose crop_space,low-res; dark blue wall; no room above the head

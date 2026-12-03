@@ -24,3 +24,6 @@ backend/tests/fixtures/*.png
 **/tests/fixtures/*.png
 # Pipeline output from scripts/process_all_docs.py contains real faces (privacy)
 **/eval/out/
+# Accuracy report: synthetic variants of real photos, and the report (embeds thumbnails)
+**/eval/variants/
+**/eval/report.html
