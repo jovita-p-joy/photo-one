@@ -82,6 +82,8 @@ def get_bg_session(model: str | None = None):
             import onnxruntime as ort  # imported here so importing this module stays cheap
 
             _sessions[model] = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+            # The colour-spill step's one-off load also belongs to "model loading".
+            warm_up_foreground()
     return _sessions[model]
 
 
@@ -430,14 +432,42 @@ def remove_background(image: np.ndarray, face_result: FaceMeasurement, model: st
 # ---------------------------------------------------- 4. colour spill fix
 
 
+_fg_warm = False
+_fg_lock = threading.Lock()
+
+
+def warm_up_foreground() -> None:
+    """Load pymatting once, ahead of the first photo.
+
+    Importing pymatting takes ~3-4 s on a laptop: numba loads its compiled functions from
+    pymatting's on-disk cache (they are declared with cache=True, so nothing is recompiled;
+    measured: the 1st and 2nd call take the same time). Doing it when the models load moves
+    that one-off cost out of the first customer's request. A tiny run also starts numba's
+    thread pool.
+    """
+    global _fg_warm
+    if _fg_warm:
+        return
+    with _fg_lock:
+        if not _fg_warm:
+            from pymatting import estimate_foreground_ml
+
+            a = np.zeros((16, 16), np.float32)
+            a[:, 8:] = 1.0
+            estimate_foreground_ml(np.zeros((16, 16, 3), np.float32), a)
+            _fg_warm = True
+
+
 def estimate_foreground(image: np.ndarray, alpha: np.ndarray, crop_box: Box | None = None) -> np.ndarray:
     """True foreground colours (float32 H x W x 3, 0-1), fixed only along the edge.
 
     At a soft edge a pixel is a mix: pixel = alpha*person + (1-alpha)*old_background.
     Blending that pixel onto white leaves a tint of the old background (a "halo").
     pymatting estimates the unmixed person colour. It is only needed where alpha is
-    between 0 and 1, so we run it on the crop and copy its result only into the edge
-    band; skin and clothes elsewhere keep their exact original pixels.
+    between 0 and 1, so we run it on the bounding box of the edge band (plus FG_PAD_PX of
+    context), shrunk to at most FG_MAX_SIDE px, and copy its result only into the band;
+    skin and clothes elsewhere keep their exact original pixels. Only the colour estimate
+    is shrunk: alpha keeps full resolution, so edge sharpness is unchanged.
     """
     from pymatting import estimate_foreground_ml
 
@@ -447,11 +477,23 @@ def estimate_foreground(image: np.ndarray, alpha: np.ndarray, crop_box: Box | No
     ys, xs = _slices(box)
     a = alpha[ys, xs]
     band = edge_band(a > config.MASK_THRESHOLD, config.EDGE_BAND_PX) | ((a > 0) & (a < 1))
-    if not band.any():
+    sub = _band_slices(band, config.FG_PAD_PX)
+    if sub is None:
         return fg
-    est = estimate_foreground_ml(fg[ys, xs].astype(np.float64), a.astype(np.float64))
-    region = fg[ys, xs]  # a view: writing into it writes into fg
-    region[band] = np.clip(est[band], 0.0, 1.0)
+    region = fg[ys, xs][sub]  # a view into fg: writing into it writes into fg
+    a_sub, b_sub = a[sub], band[sub]
+
+    sh, sw = a_sub.shape
+    scale = min(1.0, config.FG_MAX_SIDE / max(sh, sw))
+    if scale < 1.0:
+        size = (max(1, round(sw * scale)), max(1, round(sh * scale)))
+        est = estimate_foreground_ml(cv2.resize(region, size, interpolation=cv2.INTER_AREA),
+                                     cv2.resize(a_sub, size, interpolation=cv2.INTER_AREA))
+        est = cv2.resize(est.astype(np.float32), (sw, sh), interpolation=cv2.INTER_LINEAR)
+    else:
+        # pymatting works in float32 internally, so pass float32 (no float64 copy).
+        est = estimate_foreground_ml(region, a_sub.astype(np.float32))
+    region[b_sub] = np.clip(est[b_sub], 0.0, 1.0)
     return fg
 
 
