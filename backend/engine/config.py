@@ -55,6 +55,13 @@ MASK_THRESHOLD = 0.5
 # Holes inside the person smaller than this share of the face area (landmark hull) are filled
 # (e.g. a shiny patch the model missed). Bigger gaps (arm-to-body) are real background.
 HOLE_MAX_AREA_FRAC = 0.02
+# ...but an enclosed patch of ANY size is filled if the model's mean alpha in it is at least
+# this: a faint (semi-transparent) patch on the neck or chest is the person, while a real gap
+# between arm and body has alpha close to 0.
+SEMI_HOLE_MIN_MEAN_ALPHA = 0.15
+# Every pixel more than this many px inside the person's outline is made fully opaque, so
+# only the outer edge band can stay soft (no see-through patches inside the body).
+INTERIOR_SOLID_PX = 6
 # The kept region is grown by this many pixels before cutting the soft alpha, so the soft
 # (semi-transparent) edge pixels just outside the 0.5 line survive.
 KEEP_DILATE_PX = 3
@@ -63,6 +70,25 @@ EDGE_FEATHER_SIGMA_PX = 1.0
 # Half-width of the edge band, in pixels: the colour (spill) fix runs only here, and the
 # "uncertain" share is measured here.
 EDGE_BAND_PX = 6
+# Guided filter on the edge band: alpha is re-fitted to the photo's own colour edges, which
+# brings back hair strands. Radius in px; eps is the smoothing (guide scaled 0-1): smaller
+# = follows the photo more closely, larger = smoother.
+GUIDED_RADIUS_PX = 4
+GUIDED_EPS = 1e-3
+# Halo fix: in the edge band, bright pixels get their alpha lowered if their colour is closer
+# to the local background than to the person (e.g. a ceiling light or a light wall seen
+# through the hair). It starts at HALO_MIN_LUMA (brightness 0-1) and is fully on from
+# HALO_FULL_LUMA. Never applied inside the face landmark hull. Set both above 1.0 to turn off.
+HALO_MIN_LUMA = 0.70
+HALO_FULL_LUMA = 0.80
+# Window (px, Gaussian sigma) used to estimate the local background / person colour for it.
+# Must reach past a typical hair fringe (15-30 px) to clear background on one side and
+# clear person on the other.
+HALO_COLOUR_SIGMA_PX = 16.0
+# Colour-spill fix (estimate_foreground) runs on the bounding box of the edge band plus this
+# padding, shrunk so its long side is at most FG_MAX_SIDE px (speed; alpha stays full size).
+FG_PAD_PX = 16
+FG_MAX_SIDE = 1024
 # Alpha values in this range are "uncertain" (neither clearly person nor background).
 UNCERTAIN_LOW = 0.1
 UNCERTAIN_HIGH = 0.9

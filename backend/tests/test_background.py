@@ -21,6 +21,7 @@ from engine.background import (
     estimate_foreground,
     get_bg_session,
     parse_hex,
+    refine_edge,
     remove_background,
 )
 from engine.face import Box, Point
@@ -75,6 +76,107 @@ def test_clean_mask_background_stays_exactly_zero():
     out, _ = clean_mask(alpha, _disc(alpha.shape, (50, 50), 10))
     assert out[0, 0] == 0.0 and out[50, 5] == 0.0
     assert 0.0 < out[50, 30] < 1.0                   # the edge is softened
+
+
+def _interior(binary, n):
+    """Pixels more than n px inside the outline of `binary`."""
+    return cv2.distanceTransform(binary.astype(np.uint8), cv2.DIST_L2, 5) > n
+
+
+def test_clean_mask_interior_is_fully_opaque():
+    alpha = np.zeros((300, 300), np.float32)
+    person = _disc(alpha.shape, (150, 150), 120)
+    alpha[person] = 1.0
+    alpha[_disc(alpha.shape, (150, 200), 30)] = 0.6   # see-through patch above 0.5 ("chest")
+    alpha[_disc(alpha.shape, (110, 120), 30)] = 0.3   # faint patch below 0.5, too big for a "hole"
+    face = _disc(alpha.shape, (150, 110), 40)
+    out, _ = clean_mask(alpha, face)
+    assert (out[_interior(person, config.INTERIOR_SOLID_PX)] == 1.0).all()
+    assert out[0, 0] == 0.0
+
+
+def test_clean_mask_keeps_large_empty_gap_after_semi_hole_rule():
+    alpha = np.zeros((300, 300), np.float32)
+    alpha[_disc(alpha.shape, (150, 150), 120)] = 1.0
+    alpha[_disc(alpha.shape, (150, 220), 25)] = 0.02  # arm-to-body gap: real background
+    out, _ = clean_mask(alpha, _disc(alpha.shape, (150, 110), 40))
+    assert out[220, 150] == 0.0
+
+
+STRANDS, GAPS = np.arange(42, 70, 4), np.arange(44, 70, 4)
+
+
+def _hair_scene(seed=0):
+    """Dark hair (person, columns < 40) with 1 px strands every 4 px out to column 70, over a
+    bright wall. The photo is mixed from the TRUE alpha, as a camera would; the model's alpha
+    is that true alpha blurred, so the strands have melted into one soft blob (as in the
+    real masks)."""
+    rng = np.random.default_rng(seed)
+    true = np.zeros((60, 120), np.float32)
+    true[:, :40] = 1.0
+    true[:, STRANDS] = 1.0
+    hair, wall = np.array([45, 35, 30], np.float32), np.array([235, 235, 230], np.float32)
+    photo = true[..., None] * hair + (1 - true[..., None]) * wall
+    guide = np.clip(photo + rng.normal(0, 3, photo.shape), 0, 255).astype(np.uint8)
+    alpha = cv2.GaussianBlur(true, (0, 0), 2.0)
+    band = (alpha > 0.01) & (alpha < 0.99)
+    return guide, alpha, band
+
+
+def test_refine_edge_keeps_alpha_in_range_and_outside_band_unchanged():
+    rng = np.random.default_rng(1)
+    guide = rng.integers(0, 256, (80, 120, 3), dtype=np.uint8)   # worst case: pure noise
+    alpha = rng.random((80, 120)).astype(np.float32)
+    band = np.zeros(alpha.shape, bool)
+    band[20:60, 30:90] = True
+    out = refine_edge(alpha, guide, band)
+    assert out.dtype == np.float32 and out.shape == alpha.shape
+    assert out.min() >= 0.0 and out.max() <= 1.0
+    assert np.array_equal(out[~band], alpha[~band])
+
+
+def test_refine_edge_brings_strands_back():
+    guide, alpha, band = _hair_scene()
+    out = refine_edge(alpha, guide, band)
+    model_contrast = alpha[:, STRANDS].mean() - alpha[:, GAPS].mean()
+    out_contrast = out[:, STRANDS].mean() - out[:, GAPS].mean()
+    assert model_contrast < 0.05                   # the model's blob: strands invisible
+    assert out_contrast > 0.2                      # after: strands stand out from the gaps
+    assert out[:, GAPS].mean() < 0.05              # the wall between strands is background again
+    assert out[:, STRANDS].mean() >= alpha[:, STRANDS].mean()  # strands are not thinned
+
+
+def test_refine_edge_removes_bright_halo():
+    guide, alpha, band = _hair_scene()
+    # A bright light seen between the strands that the model marked as more than half person.
+    leak = np.zeros(alpha.shape, bool)
+    leak[20:30, GAPS] = True
+    alpha[leak] = 0.6
+    out = refine_edge(alpha, guide, band)
+    assert out[leak].max() < 0.05
+
+
+def test_refine_edge_never_lowers_alpha_inside_protected_face(monkeypatch):
+    guide, alpha, band = _hair_scene()
+    leak = np.zeros(alpha.shape, bool)
+    leak[20:30, GAPS] = True
+    alpha[leak] = 0.6
+    out = refine_edge(alpha, guide, band, protect=leak)  # pretend the leak is face skin
+    # Inside `protect` the result must equal guided-filter-only (halo rule switched off).
+    monkeypatch.setattr(config, "HALO_MIN_LUMA", 2.0)
+    monkeypatch.setattr(config, "HALO_FULL_LUMA", 2.0)
+    guided_only = refine_edge(alpha, guide, band)
+    assert np.allclose(out[leak], guided_only[leak])
+    assert out[leak].min() > 0.1                         # i.e. not removed as a halo
+
+
+def test_refine_edge_does_not_touch_dark_pixels_beyond_guided_filter():
+    guide, alpha, band = _hair_scene()
+    # A dark background (all pixels below HALO_MIN_LUMA): only the guided filter may act,
+    # so the halo rule cannot thin dark hair.
+    dark = (guide // 4).astype(np.uint8)
+    out = refine_edge(alpha, dark, band)
+    assert out[:, STRANDS].mean() > 0.2
 
 
 def test_hair_top_finds_first_full_enough_row():
@@ -163,6 +265,13 @@ def test_mask_covers_face_centre_not_corners(photo):
     for y, x in [(0, 0), (0, -1), (-1, 0), (-1, -1)]:
         assert a[y, x] < 0.1
     assert photo.bg.flags.face_fully_foreground
+
+
+@real
+def test_real_mask_interior_is_fully_opaque(photo):
+    a = photo.bg.alpha
+    inside = _interior(a > config.MASK_THRESHOLD, config.INTERIOR_SOLID_PX)
+    assert inside.any() and (a[inside] == 1.0).all()
 
 
 @real

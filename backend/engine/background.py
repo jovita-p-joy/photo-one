@@ -4,8 +4,9 @@ Pipeline (each step is a function below, so it can be tested and timed alone):
 1. head_crop_box   - a head-and-shoulders crop around the face found by measure_face.
 2. predict_alpha   - run the segmentation model (BiRefNet / IS-Net, ONNX) on that crop
                      at 1024 px, then upscale only the mask back to crop size.
-3. clean_mask      - keep only the region containing the face, fill small holes,
-                     soften the edge.
+3. clean_mask      - keep only the region containing the face, fill holes, soften the
+                     edge, refine it against the photo (refine_edge: guided filter + halo
+                     fix), make the interior fully opaque.
 4. estimate_foreground - fix colour spill (old background showing through hair edges),
                      only in a thin band along the edge.
 5. composite       - blend onto the new background colour.
@@ -197,10 +198,127 @@ def edge_band(binary: np.ndarray, radius: int) -> np.ndarray:
     return cv2.dilate(b, k).astype(bool) & ~cv2.erode(b, k).astype(bool)
 
 
-def clean_mask(alpha: np.ndarray, face_mask: np.ndarray) -> tuple[np.ndarray, CleanStats]:
-    """Keep only the person whose face is in face_mask; fill small holes; soften the edge.
+def _luma(rgb01: np.ndarray) -> np.ndarray:
+    """Perceived brightness (0-1) of an RGB float image, standard Rec. 601 weights."""
+    return rgb01 @ np.array([0.299, 0.587, 0.114], np.float32)
 
-    alpha and face_mask are the same size (we pass the crop). Returns new alpha + stats.
+
+def _band_slices(band: np.ndarray, pad: int) -> tuple[slice, slice] | None:
+    """Bounding box of the True pixels in `band`, grown by `pad` px and clamped to the array.
+    Steps that only change band pixels run on this box instead of the whole crop (speed)."""
+    rows, cols = np.flatnonzero(band.any(axis=1)), np.flatnonzero(band.any(axis=0))
+    if rows.size == 0:
+        return None
+    h, w = band.shape
+    return (slice(max(0, rows[0] - pad), min(h, rows[-1] + pad + 1)),
+            slice(max(0, cols[0] - pad), min(w, cols[-1] + pad + 1)))
+
+
+# Local colours are smooth, so they are averaged at 1/4 size: ~16x less work, same result.
+_COLOUR_SCALE = 4
+
+
+def _local_mean_colour(rgb01: np.ndarray, weight: np.ndarray, sigma: float) -> tuple[np.ndarray, np.ndarray]:
+    """Average colour of the pixels where weight is True, around every pixel.
+
+    "Normalised convolution": blur(colour * weight) / blur(weight). Also returns blur(weight)
+    (the share of such pixels nearby), so the caller can tell where there were almost none.
+    All of it is done at 1/_COLOUR_SCALE size and only the results are scaled back up.
+    """
+    h, w = weight.shape
+    size = (max(1, w // _COLOUR_SCALE), max(1, h // _COLOUR_SCALE))
+    s = max(sigma / _COLOUR_SCALE, 0.5)
+    wt = weight.astype(np.float32)
+    w_small = cv2.GaussianBlur(cv2.resize(wt, size, interpolation=cv2.INTER_AREA), (0, 0), s)
+    c_small = cv2.GaussianBlur(cv2.resize(rgb01 * wt[..., None], size, interpolation=cv2.INTER_AREA), (0, 0), s)
+    mean_small = c_small / np.maximum(w_small, 1e-6)[..., None]
+    up = (w, h)
+    return (cv2.resize(mean_small, up, interpolation=cv2.INTER_LINEAR),
+            cv2.resize(w_small, up, interpolation=cv2.INTER_LINEAR))
+
+
+def refine_edge(
+    alpha: np.ndarray, guide: np.ndarray, band: np.ndarray, protect: np.ndarray | None = None
+) -> np.ndarray:
+    """Sharpen the alpha edge using the photo itself; change pixels only inside `band`.
+
+    1. Guided filter: inside every small window, alpha is re-fitted as a straight-line
+       function of the photo's brightness (alpha ~ a*brightness + b). Where dark strands
+       cross a light background, alpha follows the strands instead of the model's smooth
+       blob. Brightness, not RGB: OpenCV's 3-channel version becomes numerically unstable
+       when the colours in a window lie almost on one line (typical for hair over a wall)
+       and then returns the blur unchanged (measured; see DECISIONS.md).
+    2. Halo fix: a bright edge pixel whose colour lies near the local BACKGROUND colour (e.g.
+       a ceiling light seen between hairs) gets a lower alpha. With B = nearby background
+       colour and F = nearby person colour, a mixed pixel is I = alpha*F + (1-alpha)*B, so
+       alpha = (I-B).(F-B) / |F-B|^2 (I projected onto the line from B to F). We only ever
+       LOWER alpha with this, only for bright pixels (so dark hair is never thinned) and
+       never inside `protect` (the face landmark hull: the face edge must stay intact).
+
+    alpha: float32 H x W 0-1. guide: RGB uint8 H x W x 3 (the photo crop). Returns float32 0-1.
+    """
+    out = alpha.astype(np.float32).copy()
+    sigma = config.HALO_COLOUR_SIGMA_PX
+    box = _band_slices(band, config.GUIDED_RADIUS_PX + int(3 * sigma))
+    if box is None:
+        return out
+    a = out[box]             # a view: writing into it writes into out
+    a0 = a.copy()            # the input alpha, for the colour estimates below
+    b = band[box]
+    img = guide[box].astype(np.float32) / 255.0
+    luma = _luma(img)
+
+    r, eps = config.GUIDED_RADIUS_PX, config.GUIDED_EPS
+    gf = cv2.ximgproc.guidedFilter(luma, a0, r, eps)
+    # Trust the guided result only where the photo actually shows an edge. Where hair and
+    # background are equally bright (e.g. a wall in shadow) the photo has nothing to follow
+    # and the filter would only blur the edge outwards. Weight = var / (var + eps): ~1 where
+    # the brightness varies a lot in the window, ~0 where it is flat (same rule the guided
+    # filter itself uses to decide how much to follow the photo).
+    k = (2 * r + 1, 2 * r + 1)
+    mean = cv2.boxFilter(luma, -1, k)
+    var = np.maximum(cv2.boxFilter(luma * luma, -1, k) - mean * mean, 0.0)
+    w = var / (var + eps)
+    a[b] = np.clip(w[b] * gf[b] + (1.0 - w[b]) * a0[b], 0.0, 1.0)
+
+    # How strongly the halo fix applies: 0 below HALO_MIN_LUMA, rising to 1 at HALO_FULL_LUMA.
+    # A soft ramp, not a hard cut, so pixels just either side of the threshold are treated
+    # alike (a hard cut leaves salt-and-pepper holes in an off-white wall).
+    lo, hi = config.HALO_MIN_LUMA, config.HALO_FULL_LUMA
+    gate = np.clip((luma - lo) / max(hi - lo, 1e-6), 0.0, 1.0)
+    gate[~b] = 0.0
+    if protect is not None:
+        gate[protect[box]] = 0.0
+    if gate.any():
+        # B from clearly-background pixels. F only from pixels well INSIDE the person (alpha
+        # > 0.95 and eroded by the band width): the model sometimes labels a strip of wall
+        # next to the hair as person, and those pixels must not count as "person colour".
+        b_col, b_w = _local_mean_colour(img, a0 < 0.05, sigma)
+        inner = cv2.erode((a0 > 0.95).astype(np.uint8), _disk(config.EDGE_BAND_PX)).astype(bool)
+        f_col, f_w = _local_mean_colour(img, inner, sigma)
+        # From here on only the gated pixels (a few % of the box) are computed.
+        idx = np.nonzero(gate)
+        bc, fc, px, g = b_col[idx], f_col[idx], img[idx], gate[idx]
+        d = fc - bc
+        d2 = (d * d).sum(axis=1)
+        proj = np.clip(((px - bc) * d).sum(axis=1) / np.maximum(d2, 1e-6), 0.0, 1.0)
+        # Trust the projection only where both colours were seen nearby (at least 1 % of the
+        # window) and differ enough to tell apart (colour distance > 0.1 on the 0-1 scale).
+        g[(b_w[idx] <= 0.01) | (f_w[idx] <= 0.01) | (d2 <= 0.01)] = 0.0
+        # Move alpha towards the projection by `gate`, and only ever downwards.
+        cur = a[idx]
+        a[idx] = cur - g * (cur - np.minimum(cur, proj))
+    return out
+
+
+def clean_mask(
+    alpha: np.ndarray, face_mask: np.ndarray, guide: np.ndarray | None = None
+) -> tuple[np.ndarray, CleanStats]:
+    """Keep only the person whose face is in face_mask; fill holes; refine and soften the edge;
+    make the interior fully opaque.
+
+    alpha, face_mask (and guide, the RGB photo crop) are the same size. guide=None skips the
+    photo-based edge refinement (used by the model-free tests). Returns new alpha + stats.
     """
     binary = alpha > config.MASK_THRESHOLD
     total_fg = int(binary.sum())
@@ -221,14 +339,18 @@ def clean_mask(alpha: np.ndarray, face_mask: np.ndarray) -> tuple[np.ndarray, Cl
     removed_frac = (total_fg - int(keep.sum())) / total_fg if total_fg else 0.0
 
     # b) Fill holes: background regions that do NOT touch the array border are enclosed
-    #    by the person. Fill only small ones; a big enclosed gap (arm on hip) is real background.
+    #    by the person. Fill small ones, and faint ones of any size (mean alpha clearly above
+    #    0: a semi-transparent patch on the neck or chest). A big enclosed gap with alpha ~0
+    #    (arm on hip) is real background and stays.
     max_hole = config.HOLE_MAX_AREA_FRAC * max(int(face_mask.sum()), 1)
     n_bg, bg_labels, stats, _ = cv2.connectedComponentsWithStats((~keep).astype(np.uint8), connectivity=4)
     border = np.unique(np.concatenate([bg_labels[0], bg_labels[-1], bg_labels[:, 0], bg_labels[:, -1]]))
-    small = np.zeros(n_bg, bool)
-    small[1:] = stats[1:, cv2.CC_STAT_AREA] < max_hole
-    small[border] = False
-    holes = small[bg_labels]
+    area = stats[:, cv2.CC_STAT_AREA]
+    mean_alpha = np.bincount(bg_labels.ravel(), weights=alpha.ravel(), minlength=n_bg) / np.maximum(area, 1)
+    fill = np.zeros(n_bg, bool)
+    fill[1:] = (area[1:] < max_hole) | (mean_alpha[1:] >= config.SEMI_HOLE_MIN_MEAN_ALPHA)
+    fill[border] = False
+    holes = fill[bg_labels]
 
     # c) New alpha: the model's soft values near the kept region (grown a few px so the
     #    semi-transparent hair edge just outside the 0.5 line is not chopped off), 1 in filled
@@ -238,13 +360,25 @@ def clean_mask(alpha: np.ndarray, face_mask: np.ndarray) -> tuple[np.ndarray, Cl
     out[holes] = 1.0
 
     # Uncertainty is measured before feathering, so it reflects the model, not our blur.
-    band = edge_band(keep | holes, config.EDGE_BAND_PX)
+    person = keep | holes
+    band = edge_band(person, config.EDGE_BAND_PX)
     in_band = out[band]
     uncertain = ((in_band > config.UNCERTAIN_LOW) & (in_band < config.UNCERTAIN_HIGH)).mean() if in_band.size else 0.0
 
-    # d) Soften: a ~1 px Gaussian removes stair-steps from the upscaled mask. Then zero the
-    #    tiny values the blur spreads outwards, so the background stays exactly the new colour.
+    # d) Soften: a ~1 px Gaussian removes stair-steps from the upscaled mask.
     out = cv2.GaussianBlur(out, (0, 0), config.EDGE_FEATHER_SIGMA_PX)
+    # e) Refine the edge band against the photo (hair strands back, bright halos out).
+    if guide is not None:
+        out = refine_edge(out, guide, band, protect=face_mask)
+    # f) Solid interior: every pixel more than INTERIOR_SOLID_PX inside the outline is fully
+    #    the person. distanceTransform gives each person pixel its distance to the nearest
+    #    background pixel. The outline is taken from the alpha as it is NOW (after refinement
+    #    may have moved it a few px), i.e. the outline the customer sees. Filled holes are
+    #    already 1, so faint patches inside the body count as inside.
+    dist = cv2.distanceTransform((out > config.MASK_THRESHOLD).astype(np.uint8), cv2.DIST_L2, 5)
+    out[dist > config.INTERIOR_SOLID_PX] = 1.0
+    # g) Zero the tiny values the blur spreads outwards, so the background stays exactly
+    #    the new colour.
     out[out < 1 / 512] = 0.0
     return np.clip(out, 0.0, 1.0), CleanStats(float(removed_frac), int(holes.sum()), float(uncertain))
 
@@ -274,7 +408,7 @@ def remove_background(image: np.ndarray, face_result: FaceMeasurement, model: st
 
     t = time.perf_counter()
     face_mask = face_hull_mask(face, crop_alpha.shape, offset=(int(box.x), int(box.y)))
-    crop_alpha, stats = clean_mask(crop_alpha, face_mask)
+    crop_alpha, stats = clean_mask(crop_alpha, face_mask, guide=crop)
     alpha = np.zeros((h, w), np.float32)
     alpha[ys, xs] = crop_alpha  # everything outside the crop is background
 
