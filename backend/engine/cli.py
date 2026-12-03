@@ -170,7 +170,7 @@ def summary_line(result) -> str:
         copies = f", sheet {result.sheet.copies} copies" if result.sheet else ""
         return f"OK    {result.document_slug}: head {', '.join(heads) or 'n/a'}{copies}"
     failed = result.failures or [c for r in result.reports for c in r.checks if not c.passed]
-    why = "; ".join(f"{c.id}={c.value} ({c.message_for_user})" for c in failed)
+    why = "; ".join(f"{c.id}={c.value} ({c.message})" for c in failed)
     return f"FAIL  {result.document_slug}: {why}"
 
 

@@ -119,8 +119,8 @@ def test_no_edits_and_no_space_above_refuses_with_clear_message():
     assert isinstance(result, CropFailure)
     top = [c for c in result.checks if c.id == "crop_space_top"]
     assert top and not top[0].passed and top[0].value > 0
-    assert top[0].message_for_user == MOVE_BACK_MESSAGES["top"]
-    assert "space above your head" in top[0].message_for_user
+    assert top[0].message == MOVE_BACK_MESSAGES["top"]
+    assert "space above your head" in top[0].message
 
 
 def test_edits_allowed_pads_with_background_colour():
@@ -443,7 +443,7 @@ def test_tight_photo_is_refused_not_padded(fixture_run, slug):
     assert not RULES[slug].edits_allowed
     assert not r.ok and not r.files and r.sheet is None
     assert [c.id for c in r.failures] == ["crop_space_top"]
-    assert r.failures[0].message_for_user == MOVE_BACK_MESSAGES["top"]
+    assert r.failures[0].message == MOVE_BACK_MESSAGES["top"]
 
 
 @needs_photo

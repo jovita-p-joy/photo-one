@@ -171,18 +171,18 @@ def _file_checks(rendered: Rendered, output: Output) -> list[Check]:
         size = list(img.size)
         if output.crop:
             want = list(output.pixel_size())
-            checks.append(Check(f"{f.filename}:pixel_size", size == want, size, want, RETAKE))
+            checks.append(Check.from_bool(f"{f.filename}:pixel_size", size == want, size, want, RETAKE))
         else:
             mins = list(output.pixel_size())
             ok = size[0] >= mins[0] and size[1] >= mins[1]
-            checks.append(Check(f"{f.filename}:min_pixel_size", ok, size, mins, RETAKE))
+            checks.append(Check.from_bool(f"{f.filename}:min_pixel_size", ok, size, mins, RETAKE))
         if output.kind == "print":
             dpi = [round(v) for v in img.info.get("dpi", (0, 0))]
-            checks.append(Check(f"{f.filename}:dpi", dpi == [output.dpi] * 2, dpi, output.dpi, RETAKE))
+            checks.append(Check.from_bool(f"{f.filename}:dpi", dpi == [output.dpi] * 2, dpi, output.dpi, RETAKE))
         if f.format == "jpg" and (min_b or max_b):
             n = len(f.data)
             ok = (min_b is None or n >= min_b) and (max_b is None or n <= max_b)
-            checks.append(Check(f"{f.filename}:file_size_bytes", ok, n, [min_b, max_b], RETAKE))
+            checks.append(Check.from_bool(f"{f.filename}:file_size_bytes", ok, n, [min_b, max_b], RETAKE))
     return checks
 
 
@@ -196,7 +196,7 @@ def _verify(rendered: Rendered, output: Output, document: Document, alpha_out: n
     h, w = rgb.shape[:2]
     m = measure_face(rgb)
     measured: dict = {"file": first.filename, "face_count": m.face_count}
-    checks.append(Check("one_face", m.face_count == 1, m.face_count, 1, RETAKE))
+    checks.append(Check.from_bool("one_face", m.face_count == 1, m.face_count, 1, RETAKE))
     if m.face is None:
         return checks, measured
 
@@ -204,7 +204,7 @@ def _verify(rendered: Rendered, output: Output, document: Document, alpha_out: n
         # Not cropped: the photo's shape must be the source's (only scaled, never cut).
         src_aspect, out_aspect = source_size[0] / source_size[1], w / h
         ok = abs(out_aspect - src_aspect) <= 0.005 * src_aspect
-        checks.append(Check("not_cropped", ok, round(out_aspect, 4), round(src_aspect, 4), RETAKE))
+        checks.append(Check.from_bool("not_cropped", ok, round(out_aspect, 4), round(src_aspect, 4), RETAKE))
         return checks, measured
 
     kp = m.face.key_points
@@ -219,9 +219,9 @@ def _verify(rendered: Rendered, output: Output, document: Document, alpha_out: n
     head_pct = (chin_y - top_y) / h * 100
     lo, hi = document.head.height_pct
     head_ok = lo <= head_pct <= hi
-    checks.append(Check("head_height_pct", head_ok, round(head_pct, 2), [lo, hi], RETAKE))
+    checks.append(Check.from_bool("head_height_pct", head_ok, round(head_pct, 2), [lo, hi], RETAKE))
     off_centre = abs(eye_x - w / 2) / w
-    checks.append(Check("face_centred", off_centre <= config.VERIFY_CENTRE_TOL, round(off_centre, 4),
+    checks.append(Check.from_bool("face_centred", off_centre <= config.VERIFY_CENTRE_TOL, round(off_centre, 4),
                         config.VERIFY_CENTRE_TOL, RETAKE))
     measured.update(top_y=top_y, chin_y=chin_y, eye_y=eye_y, eye_x=eye_x, head_pct=head_pct,
                     top_source=top_source, head_ok=head_ok, roll_deg=m.face.pose.roll)
@@ -247,7 +247,7 @@ def process_document(analysis: Analysis, document: Document, debug: bool = False
     """All outputs, verify report and print sheet for one document."""
     result = ProcessResult(document.slug, ok=False, failures=[], analysis=analysis.to_dict())
     if analysis.face.face is None:
-        result.failures.append(Check("face_found", False, 0, 1, analysis.face.reason or RETAKE))
+        result.failures.append(Check.from_bool("face_found", False, 0, 1, analysis.face.reason or RETAKE))
         return result
 
     src, pad_rgb = source_for(analysis, document)
@@ -269,7 +269,7 @@ def process_document(analysis: Analysis, document: Document, debug: bool = False
             else:
                 rendered = render_uncropped(src, output)
         except FileSizeError as e:
-            result.failures.append(Check(f"{output.id}:file_size", False, str(e),
+            result.failures.append(Check.from_bool(f"{output.id}:file_size", False, str(e),
                                          [output.min_kb, output.max_kb], RETAKE))
             continue
         checks, measured = _verify(rendered, output, document, alpha_out, source_size)

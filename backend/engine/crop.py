@@ -153,10 +153,10 @@ def compute_crop(face: FaceMeasurement, head: HeadTop, document: Document, outpu
         checks = [
             Check(
                 id=f"crop_space_{side}",
-                passed=False,
+                level="fail",
                 value=px,
                 threshold=0,
-                message_for_user=MOVE_BACK_MESSAGES[side],
+                message=MOVE_BACK_MESSAGES[side],
             )
             for side, px in pad.items()
             if px > 0
