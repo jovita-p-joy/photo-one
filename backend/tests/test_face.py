@@ -172,3 +172,13 @@ def test_cli_face(tmp_path, capsys):
 def test_rejects_non_rgb_input():
     with pytest.raises(ValueError, match="RGB uint8"):
         measure_face(np.zeros((10, 10), dtype=np.uint8))
+
+def test_native_stderr_silenced_hides_only_inside_block(capfd):
+    import os
+
+    from engine.face import _native_stderr_silenced
+
+    with _native_stderr_silenced():
+        os.write(2, b"hidden C++ notice\n")   # what MediaPipe's C++ code does
+    os.write(2, b"shown\n")
+    assert capfd.readouterr().err == "shown\n"

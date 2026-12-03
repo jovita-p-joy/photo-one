@@ -16,7 +16,10 @@ Conventions (for a normal, non-mirrored photo):
 from __future__ import annotations
 
 import math
+import os
+import sys
 import threading
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -121,6 +124,32 @@ _create_lock = threading.Lock()
 _detect_lock = threading.Lock()
 
 
+@contextmanager
+def _native_stderr_silenced(enabled: bool = True):
+    """Send everything written to the process's stderr (file descriptor 2) to the null
+    device for the duration of the block.
+
+    MediaPipe's C++ code prints harmless start-up notices straight to fd 2 (e.g. "Feedback
+    manager requires a model with a single signature inference"), bypassing Python, and it
+    ignores GLOG_minloglevel (measured). All of them appear while the landmarker is created,
+    none per photo, so only creation is wrapped. An error still raises a normal Python
+    exception, which is reported after stderr is restored.
+    """
+    if not enabled:
+        yield
+        return
+    sys.stderr.flush()
+    saved = os.dup(2)
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    try:
+        os.dup2(devnull, 2)
+        yield
+    finally:
+        os.dup2(saved, 2)
+        os.close(saved)
+        os.close(devnull)
+
+
 def get_landmarker(model_path: Path | str = config.FACE_LANDMARKER_MODEL):
     """Create the FaceLandmarker on first use and reuse it afterwards.
 
@@ -151,7 +180,8 @@ def get_landmarker(model_path: Path | str = config.FACE_LANDMARKER_MODEL):
                 output_face_blendshapes=True,
                 output_facial_transformation_matrixes=True,
             )
-            _landmarker = vision.FaceLandmarker.create_from_options(options)
+            with _native_stderr_silenced(config.SILENCE_MEDIAPIPE_STARTUP_LOG):
+                _landmarker = vision.FaceLandmarker.create_from_options(options)
     return _landmarker
 
 

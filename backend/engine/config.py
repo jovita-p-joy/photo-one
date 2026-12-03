@@ -16,6 +16,9 @@ MAX_FACES = 2
 MIN_FACE_DETECTION_CONFIDENCE = 0.5  # face detector score to accept a face
 MIN_FACE_PRESENCE_CONFIDENCE = 0.5   # landmark model's "is this really a face" score
 MIN_TRACKING_CONFIDENCE = 0.5        # only used in video mode; kept for completeness
+# Hide MediaPipe's harmless C++ start-up notices (printed once, when the model loads).
+# Set to False when debugging MediaPipe itself.
+SILENCE_MEDIAPIPE_STARTUP_LOG = True
 
 # ---- Background removal (engine/background.py) ------------------------------
 # Which model to use. Both are rembg's ONNX exports, downloaded by scripts/download_models.py.
