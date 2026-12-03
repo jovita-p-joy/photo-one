@@ -346,6 +346,17 @@ def check_framing_side(face, image_width: int, t: dict) -> Check:
                            "" if ok else "Move to the centre so your whole head is in the photo.")
 
 
+def check_head_touches_side(touch: dict[str, float], t: dict) -> Check:
+    """Hair or head reaching the left/right edge of the finished photo (pipeline
+    head_side_touch: share of head rows touching each side, worst over the outputs).
+    The crop sizes the head by its height, so a wide hairstyle, a bun or a turned head can
+    still run off the side; the customer can fix it (hair back, face the camera)."""
+    side = max(touch, key=touch.get)
+    ok = touch[side] <= t["head_side_touch_max"]
+    msg = "" if ok else "Your head or hair touches the side of the photo — face the camera and keep your hair close to your head."
+    return Check.from_bool("head_touches_side", ok, {k: _r(v) for k, v in touch.items()}, t["head_side_touch_max"], msg)
+
+
 def check_framing_top(head) -> Check:
     """The top of the head (hair, or head covering) must be inside the photo. If the person
     mask reaches the top row, we cannot know where the head ends."""
@@ -508,7 +519,8 @@ def check_mask_quality(uncertain_edge_frac: float, t: dict) -> Check:
 
 
 def run_checks(analysis, document, *, upscale: float | None = None, measured: dict | None = None,
-               crop_box: tuple[int, int, int, int] | None = None, age_group: str | None = None) -> list[Check]:
+               crop_box: tuple[int, int, int, int] | None = None, age_group: str | None = None,
+               side_touch: dict[str, float] | None = None) -> list[Check]:
     """Every quality check for one photo (pipeline.Analysis) and one document.
 
     upscale:  largest output px per source px over the cropped outputs (None: no crop made).
@@ -516,6 +528,8 @@ def run_checks(analysis, document, *, upscale: float | None = None, measured: di
               height), or None when no cropped output was made.
     crop_box: source-pixel box the first cropped output is cut from (for the background
               check); falls back to the background model's crop box.
+    side_touch: worst {"left", "right"} head_side_touch over the cropped outputs (verify),
+              or None when no cropped output was made.
     """
     t = config.quality_for(document.quality_overrides)
     rel = relaxations(document, age_group)
@@ -537,6 +551,8 @@ def run_checks(analysis, document, *, upscale: float | None = None, measured: di
     if upscale is not None:
         checks.append(check_resolution(upscale, t))
     checks.append(check_framing_side(face, fm.image_width, t))
+    if side_touch is not None:
+        checks.append(check_head_touches_side(side_touch, t))
     if analysis.head is not None:
         checks.append(check_framing_top(analysis.head))
     if measured and "head_pct" in measured:

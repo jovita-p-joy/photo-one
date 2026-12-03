@@ -243,7 +243,32 @@ def _verify(rendered: Rendered, output: Output, document: Document, alpha_out: n
                         config.VERIFY_CENTRE_TOL, RETAKE))
     measured.update(top_y=top_y, chin_y=chin_y, eye_y=eye_y, eye_x=eye_x, head_pct=head_pct,
                     top_source=top_source, head_ok=head_ok, roll_deg=m.face.pose.roll)
+    if alpha_out is not None:
+        measured["head_side_touch"] = head_side_touch(alpha_out, top_y, eye_y, chin_y)
     return checks, measured
+
+
+def head_side_touch(alpha_out: np.ndarray, top_y: float, eye_y: float, chin_y: float) -> dict[str, float]:
+    """Share of the upper head's rows (in the OUTPUT) where the person mask reaches the
+    left / right edge of the output.
+
+    The head's width is not controlled by the crop (it scales by head HEIGHT), so wide hair,
+    a bun or a turned head can run past the side edges. Measured on the output's own mask,
+    so it covers hair and ears (the face landmarks do not).
+    Rows: head top down to HEAD_SIDE_ROWS_BELOW_EYES of the eye-to-chin distance below the
+    eye line (about the nose: skull, temples and ears). Lower rows are left out: at the
+    tight head sizes (e.g. 75 % of 45 mm) long hair falling beside the neck reaches the
+    sides on almost everyone, and shoulders are meant to.
+    """
+    h, w = alpha_out.shape
+    y_end = eye_y + config.HEAD_SIDE_ROWS_BELOW_EYES * (chin_y - eye_y)
+    y0, y1 = max(0, int(round(top_y))), min(h, int(round(y_end)))
+    if y1 <= y0:
+        return {"left": 0.0, "right": 0.0}
+    k = max(1, int(round(config.HEAD_SIDE_EDGE_FRAC * w)))   # edge strip width, px
+    fg = alpha_out[y0:y1] > config.MASK_THRESHOLD
+    return {"left": round(float(fg[:, :k].any(axis=1).mean()), 4),
+            "right": round(float(fg[:, w - k:].any(axis=1).mean()), 4)}
 
 
 # ------------------------------------------------------------------ per document
@@ -265,12 +290,17 @@ def _finish(result: ProcessResult, analysis: Analysis, document: Document, plans
             age_group: str | None, debug: bool) -> ProcessResult:
     """Quality checks, verdict and status (see ProcessResult)."""
     first = next((r for r in result.reports if r.cropped and "head_pct" in r.measured), None)
+    # Worst side contact over every cropped output (outputs of one document can differ in
+    # aspect ratio, so one may touch where another does not).
+    touches = [r.measured["head_side_touch"] for r in result.reports if "head_side_touch" in r.measured]
+    side_touch = ({s: max(t[s] for t in touches) for s in ("left", "right")} if touches else None)
     result.quality = run_checks(
         analysis, document,
         upscale=max((p.scale for p in plans), default=None),
         measured=first.measured if first else None,
         crop_box=plans[0].box if plans else None,
         age_group=age_group,
+        side_touch=side_touch,
     )
     verify_checks = [c for r in result.reports for c in r.checks]
     result.verdict = verdict(result.quality + result.failures + verify_checks)

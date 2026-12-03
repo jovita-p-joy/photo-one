@@ -330,6 +330,49 @@ def test_face_touching_the_side_fails_framing(fx):
     assert checks.check_framing_side(fx.face, fx.image.shape[1], T).level == "pass"
 
 
+def test_head_side_touch_measures_only_the_upper_head():
+    from engine.pipeline import head_side_touch
+
+    alpha = np.zeros((1000, 800), np.float32)
+    alpha[100:900, 200:600] = 1.0                    # head, clear of both sides
+    alpha[700:900, 600:] = 1.0                       # hair beside the neck, touching the right side
+    # rows 100 (top) .. 400 + 0.5 * (800 - 400) = 600: the low hair is outside them
+    assert head_side_touch(alpha, top_y=100, eye_y=400, chin_y=800) == {"left": 0.0, "right": 0.0}
+    alpha[300:400, 600:] = 1.0                       # an ear / bun at eye level touching the right
+    got = head_side_touch(alpha, top_y=100, eye_y=400, chin_y=800)
+    assert got["left"] == 0.0 and got["right"] == pytest.approx(100 / 500)
+    assert checks.check_head_touches_side(got, T).level == "fail"
+    assert checks.check_head_touches_side({"left": 0.01, "right": 0.0}, T).level == "pass"  # stray hairs
+
+
+@needs_photo
+def test_fixture_head_does_not_touch_the_sides(fx):
+    from engine.pipeline import process_document
+
+    for slug, doc in RULES.items():
+        r = process_document(fx.analysis, doc)
+        c = next((c for c in r.quality if c.id == "head_touches_side"), None)
+        assert c is None or c.level == "pass", (slug, c)
+
+
+@needs_photo
+def test_hair_out_to_the_side_fails_head_touches_side(fx):
+    """A bun / hair sticking out sideways at eye level (like eval tilted_smile on the EU
+    visa): the crop sizes the head by height, so it runs off the output's right edge."""
+    from engine.pipeline import process_document
+
+    a, f = fx.analysis, fx.face
+    alpha = a.bg.alpha.copy()
+    eye_y = int((f.key_points.left_eye.y + f.key_points.right_eye.y) / 2)
+    x_face_right = int(f.box.x + f.box.width)
+    alpha[eye_y - int(0.4 * f.box.height):eye_y + int(0.2 * f.box.height), x_face_right:] = 1.0
+    bun = dataclasses.replace(a, bg=dataclasses.replace(a.bg, alpha=alpha))
+    r = process_document(bun, RULES["eu-schengen-visa"])
+    c = next(c for c in r.quality if c.id == "head_touches_side")
+    assert c.level == "fail" and c.value["right"] > 0.3 and "side of the photo" in c.message
+    assert r.status == "preview"
+
+
 @needs_photo
 def test_head_cut_off_at_the_top_fails_framing(fx):
     from engine.head import measure_head_top

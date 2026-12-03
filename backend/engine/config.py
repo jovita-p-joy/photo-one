@@ -211,8 +211,12 @@ QUALITY: dict[str, float] = {
     # resolution: output px per source px of the most-enlarged output (1 = no enlargement)
     "upscale_warn": 2.0,
     "upscale_fail": 3.0,
-    # framing: gap between face edge and photo side, in face widths
+    # framing: gap between face edge and the SOURCE photo's side, in face widths (a cheek cut
+    # off by the camera frame)
     "side_margin_min": 0.05,
+    # head_touches_side: share of the upper head's rows (top to about the nose) in which hair / head reaches
+    # the OUTPUT's left or right edge; fail above. A few stray hairs stay under it.
+    "head_side_touch_max": 0.03,
     # background (edits NOT allowed: the real background is checked)
     "bg_texture_max": 6.0,              # mean |luma - local average|: objects, patterns, edges
     "bg_range_max": 40.0,               # p95-p5 of smoothed luma: shadows, uneven light
@@ -226,7 +230,9 @@ QUALITY: dict[str, float] = {
 }
 
 # Fixed measurement settings (not pass/fail limits, so not overridable per document).
-SHARPNESS_FACE_WIDTH_PX = 256          # face resized to this width before the Laplacian
+HEAD_SIDE_EDGE_FRAC = 0.005            # "touches the side" = mask within this share of the output width
+HEAD_SIDE_ROWS_BELOW_EYES = 0.5        # head_touches_side rows end this share of eye-to-chin below the eyes
+SHARPNESS_FACE_WIDTH_PX = 256         # face resized to this width before the Laplacian
 CLIP_LUMA = 250                        # luma at or above this counts as clipped (washed out)
 BG_ANALYSIS_MAX_SIDE = 480             # background analysed at this size (speed; it is smooth)
 BG_ALPHA_MAX = 0.1                     # alpha below this = background pixel...

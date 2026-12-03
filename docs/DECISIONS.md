@@ -337,3 +337,19 @@ clothes below the chin, face excluded) within ΔE 24 of the new colour; warn at 
 of 70–180 vs ~0 for a plain wall, so the range does most of the work; texture catches
 patterns. For contrast, the white top on white measured 68 % vs 4 % for the fixture's
 patterned top. Contrast only warns, so a white hijab can never fail a photo (rule 6).
+## 2026-12-03 — head_touches_side measured on the output's mask, upper head only
+**What:** The verify step measures, on each cropped output's own person mask, the share of
+rows from the head top down to halfway between eyes and chin in which the mask reaches the
+left/right edge (strip = 0.5 % of the width). Worst over the outputs; fail above 3 %
+(`head_side_touch_max`). `framing_side` (face landmarks vs the SOURCE photo's sides) stays,
+for a cheek cut off by the camera frame.
+**Why:** The first part-5 version only had `framing_side`, which never looks at the output
+frame and ignores hair and ears (landmarks), so tilted_smile on the EU visa passed with its
+ear and hair on the right edge (64 % of upper-head rows). The crop sizes the head by its
+height, not its width, so only the output can show this. Rows from the head top to the
+chin were tried first: then long hair hanging beside the neck failed almost every photo at
+75 % head sizes, including the fixture (6–10 %). Ending at the nose level keeps skull,
+temples and ears. On eval: fixture passes for all 9 documents; classroom fails at
+tight head sizes (her hair really is wider than the frame); eyes_closed/eyes_half fail
+because the background model kept part of the sofa attached to the hair (a real cut-out
+problem, though the message names hair).
