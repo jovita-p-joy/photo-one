@@ -116,6 +116,12 @@ def draw_head_debug(composited: np.ndarray, face: FaceMeasurement, head, bg) -> 
     if head.hair_top_y is not None:
         hline(head.hair_top_y, GREEN, "hair top")
     hline(head.crown_y, RED, "crown est" + (" (above image)" if head.crown_y < 0 else ""), below=True)
+    # The crown point itself, joined to the eye midpoint: shows the face's own up axis.
+    if 0 <= head.crown_y < h:
+        crown = (int(round(head.crown_x)), int(round(head.crown_y)))
+        eyes = (int(round((kp.left_eye.x + kp.right_eye.x) / 2)), int(round(eye_y)))
+        cv2.line(out, eyes, crown, RED, thick, cv2.LINE_AA)
+        cv2.circle(out, crown, max(3, int(round(6 * scale))), RED, -1, cv2.LINE_AA)
     hline(eye_y, YELLOW, "eyes")
     hline(kp.chin.y, CYAN, "chin")
 

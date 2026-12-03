@@ -100,7 +100,8 @@ FACE_FG_MIN_FRAC = 0.99
 HAIR_BAND_HALF_WIDTH = 0.40
 # ...and stops at the first row where at least this share of the band is foreground.
 HAIR_ROW_MIN_FRAC = 0.15
-# crown_estimate = eye_y - CROWN_K * (chin_y - eye_y). 1.0 = eyes halfway down the head.
+# crown = eye midpoint + CROWN_K * eye-to-chin distance, along the face's own up direction
+# (upright face: eye_y - CROWN_K * (chin_y - eye_y)). 1.0 = eyes halfway down the head.
 CROWN_K = 1.0
 # Confidence falls to 0 when hair top and crown estimate differ by this many eye-to-chin
 # distances.

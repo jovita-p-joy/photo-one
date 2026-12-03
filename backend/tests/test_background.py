@@ -25,7 +25,7 @@ from engine.background import (
     remove_background,
 )
 from engine.face import Box, Point
-from engine.head import crown_estimate, hair_top, measure_head_top
+from engine.head import crown_estimate, crown_point, face_axes, hair_top, measure_head_top
 
 FIXTURE = Path(__file__).parent / "fixtures" / "face_front.jpg"
 
@@ -34,9 +34,26 @@ FIXTURE = Path(__file__).parent / "fixtures" / "face_front.jpg"
 
 
 def _fake_face(cx=100.0, eye_y=120.0, chin_y=180.0, face_w=80.0, top=80.0):
-    """Just the FaceData fields head.py reads: box, eyes, chin."""
-    kp = SimpleNamespace(left_eye=Point(cx + 15, eye_y), right_eye=Point(cx - 15, eye_y), chin=Point(cx, chin_y))
+    """Just the FaceData fields head.py reads: box, eyes, chin, face edges."""
+    kp = SimpleNamespace(
+        left_eye=Point(cx + 15, eye_y), right_eye=Point(cx - 15, eye_y), chin=Point(cx, chin_y),
+        left_face_edge=Point(cx + face_w / 2, eye_y + 10), right_face_edge=Point(cx - face_w / 2, eye_y + 10),
+    )
     return SimpleNamespace(box=Box(cx - face_w / 2, top, face_w, chin_y - top), key_points=kp)
+
+
+def _rotate_point(p, m):
+    """Apply a 2x3 cv2 affine matrix to a Point."""
+    x, y = m @ np.array([p.x, p.y, 1.0])
+    return Point(float(x), float(y))
+
+
+def _rotate_fake_face(face, m):
+    """The fake face as it would be measured after rotating the photo with matrix m."""
+    kp = SimpleNamespace(**{k: _rotate_point(v, m) for k, v in vars(face.key_points).items()})
+    pts = np.array([[p.x, p.y] for p in vars(kp).values()])
+    (x0, y0), (x1, y1) = pts.min(axis=0), pts.max(axis=0)
+    return SimpleNamespace(box=Box(x0, face.box.y, x1 - x0, face.box.height), key_points=kp)
 
 
 def _disc(shape, centre, radius):
@@ -200,6 +217,31 @@ def test_crown_estimate_arithmetic():
     assert crown_estimate(face) == pytest.approx(120 - config.CROWN_K * 60)
 
 
+@pytest.mark.parametrize("angle", [15, -15])
+def test_crown_point_follows_tilted_head(angle):
+    face = _fake_face(eye_y=120, chin_y=180)
+    m = cv2.getRotationMatrix2D((100, 150), angle, 1.0)   # rotate the "photo" about the head
+    tilted = _rotate_fake_face(face, m)
+    expected = _rotate_point(Point(*crown_point(face)), m)
+    got = crown_point(tilted)
+    assert got == pytest.approx((expected.x, expected.y), abs=0.01)
+
+
+@pytest.mark.parametrize("angle", [15, -15])
+def test_head_confidence_does_not_drop_with_tilt(angle):
+    # Head = an upright ellipse (taller than wide, like a real head) whose top is exactly
+    # where the crown estimate puts it; then the photo is rotated.
+    face = _fake_face(cx=150, eye_y=160, chin_y=220, face_w=90)     # crown at y = 100
+    upright = np.zeros((360, 300), np.float32)
+    cv2.ellipse(upright, (150, 175), (55, 75), 0, 0, 360, 1.0, -1)  # top at y = 100
+    m = cv2.getRotationMatrix2D((150, 175), angle, 1.0)
+    tilted = cv2.warpAffine(upright, m, (300, 360))
+    straight = measure_head_top(upright, face)
+    leaning = measure_head_top(tilted, _rotate_fake_face(face, m))
+    assert straight.confidence > 0.95
+    assert leaning.confidence == pytest.approx(straight.confidence, abs=0.03)
+
+
 def test_head_confidence_drops_when_estimates_disagree():
     face = _fake_face(eye_y=120, chin_y=180)        # crown estimate = 60 with K=1
     agree = np.zeros((300, 200), np.float32)
@@ -298,6 +340,32 @@ def test_crown_between_hair_top_and_eyes(photo):
     eye_y = (face.key_points.left_eye.y + face.key_points.right_eye.y) / 2
     slack = 0.25 * (face.key_points.chin.y - eye_y)   # "roughly": hair adds some height
     assert head.hair_top_y - slack <= head.crown_y <= eye_y
+
+
+@real
+def test_crown_estimate_on_rotated_photo_matches_upright(photo):
+    """Same face rotated 15 degrees: same head height, and the crown lands where the upright
+    crown lands after the same rotation. Landmarks only (no background model): fast."""
+    from engine.face import measure_face
+
+    img = photo.image
+    h, w = img.shape[:2]
+    m = cv2.getRotationMatrix2D((w / 2, h / 2), 15, 1.0)
+    # Enlarge the canvas so no corner (and none of the head) is cut off by the rotation.
+    cos, sin = abs(m[0, 0]), abs(m[0, 1])
+    nw, nh = int(h * sin + w * cos), int(h * cos + w * sin)
+    m[0, 2] += nw / 2 - w / 2
+    m[1, 2] += nh / 2 - h / 2
+    rotated = cv2.warpAffine(img, m, (nw, nh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    rot_face = measure_face(rotated).face
+    assert rot_face is not None
+
+    _, _, d_up = face_axes(photo.face.face)
+    _, _, d_rot = face_axes(rot_face)
+    assert d_rot == pytest.approx(d_up, rel=0.05)               # same head height
+    expected = _rotate_point(Point(*crown_point(photo.face.face)), m)
+    got = crown_point(rot_face)
+    assert np.hypot(got[0] - expected.x, got[1] - expected.y) < 0.05 * 2 * d_up
 
 
 @real
