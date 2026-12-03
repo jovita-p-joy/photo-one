@@ -9,6 +9,7 @@ Two groups:
 """
 import io
 import math
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -30,6 +31,7 @@ from engine.export import (
 from engine.face import Box, Point
 from engine.head import HeadTop
 from engine.rules import load_rules
+from engine.sheet import make_sheet, photo_size_on_sheet
 
 FIXTURE = Path(__file__).parent / "fixtures" / "face_front.jpg"
 RULES = load_rules()
@@ -264,3 +266,34 @@ def test_uncropped_keeps_whole_photo_and_only_scales_up():
     h, w = small.rgb.shape[:2]
     assert w >= 600 and h >= 750
     assert w / h == pytest.approx(500 / 400, abs=0.01)
+
+
+# ------------------------------------------------------------ print sheet (synthetic)
+
+
+@pytest.mark.parametrize("slug, copies", [
+    ("gb-passport", 8),       # 35 x 45 mm: 4 x 2
+    ("ae-visa", 3),           # 43 x 55 mm: 3 x 1
+    ("us-passport", 2),       # 51 x 51 mm: 2 x 1
+    ("ca-passport", 2),       # 50 x 70 mm: 2 x 1
+])
+def test_sheet_layout_and_files(slug, copies):
+    doc = _doc(slug)
+    out = _output(doc)
+    photo = np.full((out.pixel_size()[1], out.pixel_size()[0], 3), (40, 90, 160), np.uint8)
+    sheet = make_sheet(photo, out, doc)
+    assert sheet.copies == copies
+    assert sheet.rgb.shape[:2] == (1200, 1800)
+    img = Image.open(io.BytesIO(sheet.jpeg))
+    assert img.size == (1800, 1200)
+    assert tuple(round(v) for v in img.info["dpi"]) == (300, 300)
+    # PDF page = 6 x 4 in = 432 x 288 pt, so it prints at exact size.
+    box = re.search(rb"/MediaBox\s*\[\s*([\d.\s]+)\]", sheet.pdf).group(1).split()
+    assert [float(v) for v in box] == [0, 0, 432, 288]
+    # Photo pixels cover copies * one copy's area (cut marks are outside the photos).
+    pw, ph = photo_size_on_sheet(out)
+    blue = np.all(np.abs(sheet.rgb.astype(int) - (40, 90, 160)) <= 2, axis=2)
+    assert blue.sum() == copies * pw * ph
+    grey = np.all(sheet.rgb == config.SHEET_CUT_MARK_RGB, axis=2)
+    assert grey.sum() > 0                                # cut marks drawn
+    assert sheet.label == f"Photo One · {doc.name} · {out.width_mm:g}×{out.height_mm:g} mm"

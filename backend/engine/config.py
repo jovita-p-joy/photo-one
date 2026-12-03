@@ -152,6 +152,7 @@ SHEET_TEXT_RGB = (120, 120, 120)
 SHEET_CUT_MARK_PX = 14        # length of each cut-mark line
 SHEET_CUT_MARK_RGB = (160, 160, 160)
 SHEET_CUT_MARK_WIDTH_PX = 1
+SHEET_CUT_MARK_OFFSET_PX = 3  # gap between the photo corner and its cut mark
 SHEET_JPEG_QUALITY = 95
 
 # ---- Verify (engine/pipeline.py) ---------------------------------------------
