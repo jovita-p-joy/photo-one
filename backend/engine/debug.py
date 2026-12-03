@@ -84,3 +84,47 @@ def draw_face_debug(image: np.ndarray, result: FaceMeasurement) -> np.ndarray:
     ]
     _text_panel(out, lines, scale, thick)
     return out
+
+
+def draw_head_debug(composited: np.ndarray, face: FaceMeasurement, head, bg) -> np.ndarray:
+    """Horizontal lines for hair top, crown estimate, eye line and chin on the cut-out photo,
+    plus the crop box the model ran on and the quality flags.
+
+    head: engine.head.HeadTop, bg: engine.background.BackgroundResult (not imported here
+    at module level to keep debug.py free of the onnxruntime/pymatting imports).
+    """
+    out = composited.copy()
+    h, w = out.shape[:2]
+    scale = max(0.5, min(w, h) / 1000)
+    thick = max(1, int(round(2 * scale)))
+    small = scale * 0.6
+
+    b = bg.crop_box
+    cv2.rectangle(out, (int(b.x), int(b.y)), (int(b.x + b.width) - 1, int(b.y + b.height) - 1), GREY, thick)
+
+    kp = face.face.key_points
+    eye_y = (kp.left_eye.y + kp.right_eye.y) / 2
+
+    def hline(y: float, colour, label: str, below: bool = False) -> None:
+        yi = int(round(min(max(y, 0), h - 1)))  # clamp so an above-image crown is still visible
+        cv2.line(out, (0, yi), (w - 1, yi), colour, thick, cv2.LINE_AA)
+        # Label above the line, or below it (used for the crown, which is often right next
+        # to the hair-top line, so the two labels don't overprint each other).
+        ty = yi + int(24 * scale) if below else max(yi - 6, int(20 * scale))
+        cv2.putText(out, label, (w - int(260 * scale), ty), FONT, small, colour, max(1, thick - 1), cv2.LINE_AA)
+
+    if head.hair_top_y is not None:
+        hline(head.hair_top_y, GREEN, "hair top")
+    hline(head.crown_y, RED, "crown est" + (" (above image)" if head.crown_y < 0 else ""), below=True)
+    hline(eye_y, YELLOW, "eyes")
+    hline(kp.chin.y, CYAN, "chin")
+
+    f = bg.flags
+    lines = [
+        f"model {bg.model}",
+        f"head top: {head.source}  conf {head.confidence:.2f}" + ("  CUT OFF" if head.cut_off else ""),
+        f"uncertain edge {f.uncertain_edge_frac:.1%}  removed blobs {f.removed_blob_frac:.1%}",
+        f"face fg {f.face_fg_frac:.1%}  touches top {f.touches_top}  crop top {f.touches_crop_top}",
+    ]
+    _text_panel(out, lines, scale, thick)
+    return out
