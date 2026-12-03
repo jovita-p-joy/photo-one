@@ -360,11 +360,29 @@ def test_head_side_touch_counts_head_rows_only_and_solid_hair_only():
     alpha[500:700, 600:] = 1.0                       # solid hair on 200 of the 700 head rows
     some = head_side_touch(alpha, top_y=100, eye_y=400, chin_y=800)
     assert some["right"] == pytest.approx(200 / 700, abs=1e-4)
-    assert checks.check_head_touches_side(some, T).level == "pass"        # under the share limit
+    assert checks.check_head_touches_side(some, 0.5, T).level == "pass"   # under the share limit
     alpha[150:700, 600:] = 1.0                       # head / hair off the side for most of the head
     most = head_side_touch(alpha, top_y=100, eye_y=400, chin_y=800)
     assert most["right"] > T["head_side_touch_max"]
-    assert checks.check_head_touches_side(most, T).level == "fail"
+    assert checks.check_head_touches_side(most, 0.5, T).level == "warn"   # face clear: hair only
+
+
+def test_head_touches_side_face_fails_hair_only_warns():
+    margin = T["head_side_face_margin_min"]
+    lots_of_hair = {"left": 0.0, "right": T["head_side_touch_max"] + 0.2}
+    no_hair = {"left": 0.0, "right": 0.0}
+    # Face outline at (or past) the side: fail, whatever the hair does.
+    c = checks.check_head_touches_side(no_hair, margin / 2, T)
+    assert c.level == "fail" and "face" in c.message
+    assert checks.check_head_touches_side(lots_of_hair, -0.1, T).level == "fail"
+    # Face clear, hair over the share limit: warn with the hair message.
+    c = checks.check_head_touches_side(lots_of_hair, margin + 0.3, T)
+    assert c.level == "warn"
+    assert c.message == "Some of your hair is cut off at the side — tie it back for a cleaner photo."
+    assert c.value["face_gap"] == pytest.approx(margin + 0.3, abs=1e-3)
+    # Neither: pass. Face gap unknown (None): judged on the hair alone.
+    assert checks.check_head_touches_side(no_hair, margin + 0.3, T).level == "pass"
+    assert checks.check_head_touches_side(lots_of_hair, None, T).level == "warn"
 
 
 @needs_photo
@@ -378,9 +396,10 @@ def test_fixture_head_does_not_touch_the_sides(fx):
 
 
 @needs_photo
-def test_hair_out_to_the_side_fails_head_touches_side(fx):
+def test_hair_out_to_the_side_warns_head_touches_side(fx):
     """A bun / hair sticking out sideways at eye level (like eval tilted_smile on the EU
-    visa): the crop sizes the head by height, so it runs off the output's right edge."""
+    visa): the crop sizes the head by height, so it runs off the output's right edge.
+    The face itself is still inside, so it is a warning, not a fail."""
     from engine.pipeline import process_document
 
     a, f = fx.analysis, fx.face
@@ -391,8 +410,7 @@ def test_hair_out_to_the_side_fails_head_touches_side(fx):
     bun = dataclasses.replace(a, bg=dataclasses.replace(a.bg, alpha=alpha))
     r = process_document(bun, RULES["eu-schengen-visa"])
     c = next(c for c in r.quality if c.id == "head_touches_side")
-    assert c.level == "fail" and c.value["right"] > 0.8 and "side of the photo" in c.message
-    assert r.status == "preview"
+    assert c.level == "warn" and c.value["right"] > 0.8 and "hair is cut off" in c.message
 
 
 @needs_photo
@@ -616,10 +634,21 @@ def _quality(eval_runs, name, slug, check_id):
 
 @needs_eval
 @pytest.mark.parametrize("name, level", [("classroom", "pass"), ("eyes_half", "pass"), ("eyes_closed", "pass"),
-                                         ("perfect", "pass"), ("tilted_smile", "fail")])
+                                         ("perfect", "pass"), ("tilted_smile", "warn"), ("dark_blue", "warn")])
 def test_eval_head_touches_side_eu(eval_runs, name, level):
     c = _quality(eval_runs, name, "eu-schengen-visa", "head_touches_side")
     assert c.level == level, c.value
+
+
+@needs_eval
+def test_eval_hair_only_does_not_fail_the_photo(eval_runs):
+    """dark_blue fails on resolution alone; tilted_smile still fails (on pose)."""
+    from engine.pipeline import process_document
+
+    r = process_document(eval_runs["dark_blue"], RULES["eu-schengen-visa"])
+    assert [c.id for c in r.problems() if c.level == "fail"] == ["resolution"]
+    r = process_document(eval_runs["tilted_smile"], RULES["eu-schengen-visa"])
+    assert r.verdict == "fail" and "pose" in [c.id for c in r.problems() if c.level == "fail"]
 
 
 @needs_eval

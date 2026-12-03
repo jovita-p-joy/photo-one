@@ -346,15 +346,35 @@ def check_framing_side(face, image_width: int, t: dict) -> Check:
                            "" if ok else "Move to the centre so your whole head is in the photo.")
 
 
-def check_head_touches_side(touch: dict[str, float], t: dict) -> Check:
-    """Hair or head reaching the left/right edge of the finished photo (pipeline
-    head_side_touch: share of head rows touching each side, worst over the outputs).
+def check_head_touches_side(touch: dict[str, float], face_gap: float | None, t: dict) -> Check:
+    """Face or hair reaching the left/right edge of the finished photo, worst over the outputs.
+
+    touch:    pipeline head_side_touch: share of head rows where the person mask (hair, ears,
+              head covering) reaches each side.
+    face_gap: pipeline face_side_gap: gap between the face landmarks (forehead, cheeks, chin:
+              no hair, no ears) and the nearest side of the output, in face widths. None if
+              it could not be measured.
     The crop sizes the head by its height, so a wide hairstyle, a bun or a turned head can
-    still run off the side; the customer can fix it (hair back, face the camera)."""
+    still run off the side.
+    - The FACE outline (plus head_side_face_margin_min) touches the side -> fail: part of the
+      face itself is cut off.
+    - Only the hair touches (over head_side_touch_max of the rows) -> warn: the photo is still
+      usable, but looks cleaner with the hair tied back.
+    """
     side = max(touch, key=touch.get)
-    ok = touch[side] <= t["head_side_touch_max"]
-    msg = "" if ok else "Your head or hair touches the side of the photo — face the camera and keep your hair close to your head."
-    return Check.from_bool("head_touches_side", ok, {k: _r(v) for k, v in touch.items()}, t["head_side_touch_max"], msg)
+    hair_over = touch[side] > t["head_side_touch_max"]
+    face_touches = face_gap is not None and face_gap < t["head_side_face_margin_min"]
+    if face_touches:
+        level: Level = "fail"
+        msg = "Your face reaches the side of the photo — face the camera and move to the centre."
+    elif hair_over:
+        level = "warn"
+        msg = "Some of your hair is cut off at the side — tie it back for a cleaner photo."
+    else:
+        level, msg = "pass", ""
+    value = {**{k: _r(v) for k, v in touch.items()}, "face_gap": None if face_gap is None else _r(face_gap)}
+    threshold = {"hair_share_max": t["head_side_touch_max"], "face_margin_min": t["head_side_face_margin_min"]}
+    return Check("head_touches_side", level, value, threshold, msg)
 
 
 def check_framing_top(head) -> Check:
@@ -528,7 +548,7 @@ def check_mask_quality(uncertain_edge_frac: float, t: dict) -> Check:
 
 def run_checks(analysis, document, *, upscale: float | None = None, measured: dict | None = None,
                crop_box: tuple[int, int, int, int] | None = None, age_group: str | None = None,
-               side_touch: dict[str, float] | None = None) -> list[Check]:
+               side_touch: dict[str, float] | None = None, face_side_gap: float | None = None) -> list[Check]:
     """Every quality check for one photo (pipeline.Analysis) and one document.
 
     upscale:  largest output px per source px over the cropped outputs (None: no crop made).
@@ -538,6 +558,8 @@ def run_checks(analysis, document, *, upscale: float | None = None, measured: di
               check); falls back to the background model's crop box.
     side_touch: worst {"left", "right"} head_side_touch over the cropped outputs (verify),
               or None when no cropped output was made.
+    face_side_gap: smallest gap between the face landmarks and an output side, in face
+              widths, over the cropped outputs (verify), or None.
     """
     t = config.quality_for(document.quality_overrides)
     rel = relaxations(document, age_group)
@@ -560,7 +582,7 @@ def run_checks(analysis, document, *, upscale: float | None = None, measured: di
         checks.append(check_resolution(upscale, t))
     checks.append(check_framing_side(face, fm.image_width, t))
     if side_touch is not None:
-        checks.append(check_head_touches_side(side_touch, t))
+        checks.append(check_head_touches_side(side_touch, face_side_gap, t))
     if analysis.head is not None:
         checks.append(check_framing_top(analysis.head))
     if measured and "head_pct" in measured:

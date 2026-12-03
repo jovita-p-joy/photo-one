@@ -261,6 +261,9 @@ def _verify(rendered: Rendered, output: Output, document: Document, alpha_out: n
                         config.VERIFY_CENTRE_TOL, RETAKE))
     measured.update(top_y=top_y, chin_y=chin_y, eye_y=eye_y, eye_x=eye_x, head_pct=head_pct,
                     top_source=top_source, head_ok=head_ok, roll_deg=m.face.pose.roll)
+    # Face outline vs the output's sides, in face widths (head_touches_side: face = fail).
+    xs = [p[0] for p in m.face.landmarks]
+    measured["face_side_gap"] = round(min(min(xs), w - max(xs)) / max(m.face.box.width, 1e-6), 4)
     if alpha_out is not None:
         measured["head_side_touch"] = head_side_touch(alpha_out, top_y, eye_y, chin_y)
     return checks, measured
@@ -312,6 +315,7 @@ def _finish(result: ProcessResult, analysis: Analysis, document: Document, plans
     # aspect ratio, so one may touch where another does not).
     touches = [r.measured["head_side_touch"] for r in result.reports if "head_side_touch" in r.measured]
     side_touch = ({s: max(t[s] for t in touches) for s in ("left", "right")} if touches else None)
+    gaps = [r.measured["face_side_gap"] for r in result.reports if "face_side_gap" in r.measured]
     result.quality = run_checks(
         analysis, document,
         upscale=max((p.scale for p in plans), default=None),
@@ -319,6 +323,7 @@ def _finish(result: ProcessResult, analysis: Analysis, document: Document, plans
         crop_box=plans[0].box if plans else None,
         age_group=age_group,
         side_touch=side_touch,
+        face_side_gap=min(gaps) if gaps else None,
     )
     verify_checks = [c for r in result.reports for c in r.checks]
     result.verdict = verdict(result.quality + result.failures + verify_checks)

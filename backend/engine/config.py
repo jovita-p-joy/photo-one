@@ -220,7 +220,10 @@ QUALITY: dict[str, float] = {
     # people at tight head sizes, so only contact along a large part of the head fails.
     # Eval (eu-schengen-visa): eyes_half 0.20, eyes_closed 0.34, classroom 0.40 pass;
     # tilted_smile (ear and hair off the side) 0.68 fails.
-    "head_side_touch_max": 0.50,
+    "head_side_touch_max": 0.50,        # hair over this share of rows: WARN only (hair can be tied back)
+    # ...but if the FACE outline (landmarks: forehead, cheeks, chin; no hair or ears) comes
+    # within this many face widths of the output's side, part of the face is cut off: FAIL.
+    "head_side_face_margin_min": 0.02,
     # background (edits NOT allowed: the real background is checked)
     "bg_texture_max": 6.0,              # mean |luma - local average|: objects, patterns, edges
     "bg_range_max": 40.0,               # p95-p5 of smoothed luma: shadows, uneven light
