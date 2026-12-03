@@ -21,4 +21,5 @@ backend/tests/fixtures/*.jpeg
 backend/tests/fixtures/*.png
 .DS_Store
 **/tests/fixtures/*.jpg
-**/tests/fixtures/*.png
+**/tests/fixtures/*.png# Pipeline output from scripts/process_all_docs.py contains real faces (privacy)
+**/eval/out/

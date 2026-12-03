@@ -296,4 +296,4 @@ def test_sheet_layout_and_files(slug, copies):
     assert blue.sum() == copies * pw * ph
     grey = np.all(sheet.rgb == config.SHEET_CUT_MARK_RGB, axis=2)
     assert grey.sum() > 0                                # cut marks drawn
-    assert sheet.label == f"Photo One · {doc.name} · {out.width_mm:g}×{out.height_mm:g} mm"
+    assert sheet.label == f"Photo One · {doc.name} · {out.width_mm:g}x{out.height_mm:g} mm"

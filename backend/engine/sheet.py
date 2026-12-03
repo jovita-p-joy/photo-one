@@ -95,7 +95,7 @@ def make_sheet(print_rgb: np.ndarray, output: Output, document: Document) -> She
             sheet.paste(photo, (x, y))
             _cut_marks(draw, x, y, pw, ph)
 
-    label = f"Photo One · {document.name} · {output.width_mm:g}×{output.height_mm:g} mm"
+    label = f"Photo One · {document.name} · {output.width_mm:g}x{output.height_mm:g} mm"
     font = ImageFont.load_default(size=config.SHEET_TEXT_SIZE_PX)  # Pillow's built-in font
     strip_top = h - m - config.SHEET_TEXT_STRIP_PX
     draw.text((w // 2, strip_top + config.SHEET_TEXT_STRIP_PX // 2), label,

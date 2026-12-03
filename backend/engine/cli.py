@@ -3,6 +3,7 @@
 From backend/:
     python -m engine.cli face <image> [--out debug.png]
     python -m engine.cli bg <image> --color "#FFFFFF" --out result.png [--model isnet-general-use]
+    python -m engine.cli process <image> --doc <slug> --out-dir <folder> [--no-debug]
 """
 from __future__ import annotations
 
@@ -138,6 +139,67 @@ def cmd_bg(args: argparse.Namespace) -> int:
     return 0
 
 
+def save_result(result, out_dir: Path) -> list[Path]:
+    """Write a pipeline.ProcessResult into out_dir: the output files, <id>_debug.png
+    overlays, sheet.jpg + sheet.pdf, and report.json. Returns the paths written."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    written: list[Path] = []
+
+    def put(name: str, data: bytes) -> None:
+        p = out_dir / name
+        p.write_bytes(data)
+        written.append(p)
+
+    for f in result.files:
+        put(f.filename, f.data)
+    for output_id, rgb in result.debug.items():
+        p = out_dir / f"{output_id}_debug.png"
+        Image.fromarray(rgb).save(p)
+        written.append(p)
+    if result.sheet:
+        put("sheet.jpg", result.sheet.jpeg)
+        put("sheet.pdf", result.sheet.pdf)
+    put("report.json", json.dumps(_round(result.report()), indent=2, ensure_ascii=False).encode("utf-8"))
+    return written
+
+
+def summary_line(result) -> str:
+    """One line per document: OK, or which checks failed and what the customer is told."""
+    if result.ok:
+        heads = [f"{r.output_id} {r.measured['head_pct']:.1f}%" for r in result.reports if "head_pct" in r.measured]
+        copies = f", sheet {result.sheet.copies} copies" if result.sheet else ""
+        return f"OK    {result.document_slug}: head {', '.join(heads) or 'n/a'}{copies}"
+    failed = result.failures or [c for r in result.reports for c in r.checks if not c.passed]
+    why = "; ".join(f"{c.id}={c.value} ({c.message_for_user})" for c in failed)
+    return f"FAIL  {result.document_slug}: {why}"
+
+
+def cmd_process(args: argparse.Namespace) -> int:
+    """Run the whole pipeline for one document and save everything to --out-dir."""
+    from engine.image_io import ImageLoadError, load_image
+    from engine.pipeline import analyse, get_document, process_document
+
+    try:
+        document = get_document(args.doc)
+    except KeyError:
+        print(f"error: unknown document '{args.doc}'", file=sys.stderr)
+        return 2
+    try:
+        image = load_image(args.image)
+    except ImageLoadError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    t = time.perf_counter()
+    result = process_document(analyse(image, args.model), document, debug=not args.no_debug)
+    seconds = time.perf_counter() - t
+    paths = save_result(result, Path(args.out_dir))
+    print(json.dumps(_round(result.report()), indent=2, ensure_ascii=False))
+    for p in paths:
+        print(f"saved {p.resolve()}", file=sys.stderr)
+    print(summary_line(result) + f"  ({seconds:.1f} s)", file=sys.stderr)
+    return 0 if result.ok else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m engine.cli", description="Photo One engine tools")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -153,6 +215,14 @@ def main(argv: list[str] | None = None) -> int:
     bg.add_argument("--out", required=True, help="result PNG; <out>_mask.png and <out>_debug.png are saved next to it")
     bg.add_argument("--model", default=None, help="background model (default: config.BG_MODEL)")
     bg.set_defaults(func=cmd_bg)
+
+    proc = sub.add_parser("process", help="make one document's photo files, print sheet and report")
+    proc.add_argument("image", help="path to a JPEG/PNG photo")
+    proc.add_argument("--doc", required=True, help="document slug, e.g. in-passport")
+    proc.add_argument("--out-dir", required=True, help="folder for the files, sheet, debug images and report.json")
+    proc.add_argument("--no-debug", action="store_true", help="do not save <output>_debug.png overlays")
+    proc.add_argument("--model", default=None, help="background model (default: config.BG_MODEL)")
+    proc.set_defaults(func=cmd_process)
 
     args = parser.parse_args(argv)
     return args.func(args)

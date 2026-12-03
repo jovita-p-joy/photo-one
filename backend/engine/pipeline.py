@@ -109,7 +109,7 @@ class ProcessResult:
 
 
 @lru_cache(maxsize=1)
-def _rules_from_disk() -> dict[str, Document]:
+def documents_from_disk() -> dict[str, Document]:
     return load_rules()
 
 
@@ -121,7 +121,7 @@ def get_document(slug: str) -> Document:
     try:
         return rules.get_document(slug)
     except RuntimeError:  # registry not loaded: we are not inside the API
-        return _rules_from_disk()[slug]
+        return documents_from_disk()[slug]
 
 
 # ------------------------------------------------------------------ analyse
