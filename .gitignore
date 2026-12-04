@@ -27,3 +27,17 @@ backend/tests/fixtures/*.png
 # Accuracy report: synthetic variants of real photos, and the report (embeds thumbnails)
 **/eval/variants/
 **/eval/report.html
+# Generated images and reports anywhere under eval/ (debug overlays, masks, background
+# tests, reports): they contain real faces. Label files (labels.csv) stay committable.
+**/eval/**/*.png
+**/eval/**/*.jpg
+**/eval/**/*.jpeg
+**/eval/**/*.heic
+**/eval/**/*.heif
+**/eval/**/*.webp
+**/eval/**/*.bmp
+**/eval/**/*.tif
+**/eval/**/*.tiff
+**/eval/**/*.gif
+**/eval/**/*.html
+**/eval/**/*.pdf
