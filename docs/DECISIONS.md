@@ -411,3 +411,40 @@ fails first. Its single "customer cost" number weights them 3 : 1 (`FALSE_FAIL_W
 the script, not engine config: it scores the engine, it is not a threshold). This does not
 mean missed fails are ignored: a missed fail on a document rule can still mean a rejected
 application.
+
+## 2026-12-04 — Sharpness measured on a contrast-normalised face (part 6b)
+**What:** `sharpness_value` scales the face crop's luma to a fixed standard deviation
+(`SHARPNESS_NORM_STD` = 50, floor `SHARPNESS_MIN_STD` = 5) before the Laplacian.
+Thresholds moved to fail 15, warn 25 (were 10 / 20).
+**Why:** Laplacian variance grows with the square of the contrast, so a darker or flatter
+photo looked "blurry" without being blurred: the accuracy report's classroom__dark scored
+9 (fail) and was told to hold the camera steady. Normalised, it scores 63. The mean does
+not matter (the Laplacian of a constant is 0), so only the spread is normalised. The floor
+stops a nearly uniform crop's noise being blown up into fake detail. On the labelled set the
+blurred variants score 4.8 and 7.0, and every photo that is not blurred scores 39–246
+(lowest: classroom rotated 8°). So fail 15 is 2× above the blurred photos, and warn 25 is
+1.5× below the softest good one. The set has only heavy blur: mild blur is not yet tested.
+
+## 2026-12-04 — Lighting stays a warning; side-lit variants expect a WARN (part 6b)
+**What:** `light_ratio_fail` stays 0.45 and `light_ratio_warn` 0.60. The side-lit variants'
+labels now expect lighting to **warn** (new optional `edits_warned` / `no_edits_warned`
+label columns; the report scores true warn / missed warn).
+**Why:** Rule used: raise the fail threshold only if every good photo stays ≥ 0.1 above it
+AND both side-lit variants then fail. Lighting ratios: photos labelled pass 0.842–0.879;
+side-lit variants 0.557 / 0.562; eyes_closed 0.667 and eyes_half 0.679. Those two are
+real photos in ordinary room light, labelled fail only for their eyes. Counting them as
+good lighting, no threshold works: to fail both side-lit variants it must be above 0.562,
+but to keep 0.1 below 0.667 it must be at most 0.567. Rejecting a good photo is worse than
+letting uneven light through with a warning (see the accuracy-report entry), so lighting
+stays a warning until the eval set has more real side-lit photos to tune on.
+
+## 2026-12-04 — Resolution checked even when the crop is refused (part 6b)
+**What:** `CropFailure` carries the scale the crop would have used. The pipeline gives
+`run_checks` the largest scale over the made AND the refused crops.
+**Why:** The other source-level checks (sharpness, exposure, lighting, eyes, pose,
+expression) already ran on a refused crop; only resolution was missing, because the
+enlargement factor came from the crop plan. A customer whose photo is both too tight and
+too small should hear both reasons at once, not retake, then be told the second one
+(perfect__lowres on us-passport now reports crop_space and resolution). Checks that
+measure the finished photo (head size, eye line, head touching the side) still cannot
+run without a crop.
