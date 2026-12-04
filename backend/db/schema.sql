@@ -1,14 +1,17 @@
 -- =====================================================================
 -- Photo One — Passport & Visa Photo App
--- PostgreSQL schema (source of truth). Redis holds only transient data:
--- job queue messages, rate-limit counters, cached rules.
+-- PostgreSQL schema (source of truth). No Redis: the job queue is the
+-- jobs table (SELECT ... FOR UPDATE SKIP LOCKED), rate limits are in-process.
+-- The Alembic migrations (backend/alembic) build exactly this schema;
+-- tests/test_schema.py checks both against the SQLAlchemy models.
 -- =====================================================================
 
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";  -- gen_random_uuid()
 
 -- ---------- Enums ----------
 CREATE TYPE user_role       AS ENUM ('customer', 'admin');
-CREATE TYPE subject_type    AS ENUM ('adult', 'child_under_10', 'baby_under_1');
+-- child = under 10, infant = under 1 (mapped to the rule's child relaxations).
+CREATE TYPE subject_type    AS ENUM ('adult', 'child', 'infant');
 CREATE TYPE order_status    AS ENUM (
   'draft',             -- country/document chosen, no photo yet
   'processing',        -- photo uploaded, engine job running
@@ -27,16 +30,21 @@ CREATE TYPE payment_status  AS ENUM ('created', 'pending', 'completed', 'failed'
 CREATE TYPE review_decision AS ENUM ('approved', 'rejected', 'reupload_requested', 'corrected');
 
 -- ---------- Users ----------
+-- Guests (is_guest) give only an email: no name, mobile or password.
+-- One registered account per email; guest rows may repeat an email
+-- (the same person can order twice as a guest).
 CREATE TABLE users (
   id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  name           TEXT        NOT NULL,
-  email          TEXT        NOT NULL UNIQUE,
-  mobile         TEXT        NOT NULL,
-  password_hash  TEXT        NOT NULL,
+  name           TEXT,
+  email          TEXT        NOT NULL,
+  mobile         TEXT,
+  password_hash  TEXT,
   role           user_role   NOT NULL DEFAULT 'customer',
+  is_guest       BOOLEAN     NOT NULL DEFAULT FALSE,
   created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE UNIQUE INDEX uq_users_email_registered ON users (lower(email)) WHERE NOT is_guest;
 
 -- ---------- Countries & document rules ----------
 CREATE TABLE countries (
@@ -123,27 +131,32 @@ CREATE TABLE validation_results (
   photo_id    UUID        NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
   check_id    TEXT        NOT NULL,      -- 'eyes_open', 'sharpness', 'head_height_pct', ...
   level       check_level NOT NULL,
-  value       NUMERIC,
-  threshold   NUMERIC,
+  value       JSONB,                     -- number, or list like [w, h]
+  threshold   JSONB,                     -- number, or range like [lo, hi]
   message     TEXT,
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX idx_validation_photo ON validation_results(photo_id);
 CREATE INDEX idx_validation_check ON validation_results(check_id);
 
--- ---------- Jobs (status truth lives here; Redis only carries the message) ----------
+-- ---------- Jobs (the queue itself; workers claim rows with FOR UPDATE SKIP LOCKED) ----------
 CREATE TABLE jobs (
-  id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  order_id     UUID       NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
-  job_type     TEXT       NOT NULL,      -- 'process_photo' | 'reprocess' | 'print_sheet'
-  status       job_status NOT NULL DEFAULT 'queued',
-  attempts     INT        NOT NULL DEFAULT 0,
-  error        TEXT,
-  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-  started_at   TIMESTAMPTZ,
-  finished_at  TIMESTAMPTZ
+  id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  order_id      UUID       NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  photo_id      UUID       REFERENCES photos(id) ON DELETE CASCADE,  -- the original to process
+  job_type      TEXT       NOT NULL,      -- 'process_photo' | 'reprocess' | 'print_sheet'
+  status        job_status NOT NULL DEFAULT 'queued',
+  attempts      INT        NOT NULL DEFAULT 0,
+  error         TEXT,                     -- last error (internal; customers see a generic message)
+  result        JSONB,                    -- customer-facing report: verdict + checks
+  run_after     TIMESTAMPTZ NOT NULL DEFAULT now(),  -- retry backoff: not claimed before this
+  locked_until  TIMESTAMPTZ,              -- a 'processing' job past this is reclaimed (worker died)
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  started_at    TIMESTAMPTZ,
+  finished_at   TIMESTAMPTZ
 );
-CREATE INDEX idx_jobs_status ON jobs(status);
+CREATE INDEX idx_jobs_status ON jobs(status, run_after);
+CREATE INDEX idx_jobs_photo  ON jobs(photo_id);
 
 -- ---------- Payments ----------
 CREATE TABLE payments (
