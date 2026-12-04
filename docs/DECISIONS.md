@@ -448,3 +448,70 @@ too small should hear both reasons at once, not retake, then be told the second 
 (perfect__lowres on us-passport now reports crop_space and resolution). Checks that
 measure the finished photo (head size, eye line, head touching the side) still cannot
 run without a crop.
+
+## 2026-12-04 — Job queue in Postgres, worked by a child process (part 7)
+**What:** Confirms the earlier "No Redis" choice, now built: jobs are rows in `jobs`, claimed
+with one `UPDATE … WHERE id = (SELECT … FOR UPDATE SKIP LOCKED LIMIT 1)` that commits at
+once; the engine then runs with no transaction open. Failed attempts go back to `queued`
+with `run_after` = now + backoff until `job_max_attempts`, then `failed` (order back to
+`draft` so the customer can upload again). `locked_until` lets a job whose worker died be
+claimed again; a worker that lost its claim cannot overwrite the newer attempt's result.
+`python -m app.worker` runs the engine in ONE long-lived child process (`multiprocessing`
+pool of 1) that loads the models once; on timeout the child is killed and replaced.
+**Why:** No extra service to run, and a job is created in the same transaction as its photo,
+so neither can exist without the other. SKIP LOCKED lets any number of workers share the
+queue without taking the same job (tested with 8 threads). The child process is the only
+way to really stop a stuck job: Python threads cannot be killed. Only the parent writes to
+the database and storage, so a killed job leaves no half-written rows.
+Rate limits are also in-process (no Redis): they count per API process.
+
+## 2026-12-04 — Guests order with only an email; accounts for history and points (part 8)
+**What:** `POST /api/orders` without a session takes an `email`, creates a guest user row
+(`is_guest`, no password/name/mobile) and sets a guest session cookie, which is enough to
+upload, see previews and (part 10) pay for that order. Order history and reward points need
+a registered account. Email is unique only among registered accounts (partial unique index),
+so a guest can order twice. Registering with an email that has guest orders does NOT attach
+them. Other users' orders return 404, not 403.
+**Why:** Most customers want one photo and should not be forced to make an account before
+paying. Attaching guest orders on registration would let anyone read another person's photos
+by typing their email; linking needs proof of ownership (a verification email, with Brevo
+later). 404 stops order ids from being probed.
+Session: argon2id password hashes; a JWT (HS256, 7 days) in an httpOnly, Secure,
+SameSite=Lax cookie. Stateless, so logout deletes the cookie but a copied token stays valid
+until it expires; a token version column can revoke tokens if needed.
+
+## 2026-12-04 — Files only through signed URLs; final files only when paid (part 9)
+**What:** Nothing in storage is public. `GET /api/orders/{id}/files` (owner or admin) returns
+URLs `/api/files/{id}?exp=…&sig=…`, where sig = HMAC-SHA256(SIGNING_SECRET, "id.exp") and
+exp is 5 minutes ahead. Previews are always listed; final files only when the order is
+`paid`, and the download route checks payment again. Originals and masks are never served.
+Final files are only stored at all when the engine verdict allows delivery; a failing photo
+gets previews only. Previews are made in the worker: max 600 px, JPEG q70, "PREVIEW · Photo
+One" repeated diagonally over the whole image.
+**Why:** CLAUDE.md rules 2 and 4. The signature binds the URL to one file and one expiry, so
+it cannot be reused for another file or extended. A separate key from the JWT secret limits
+the damage of a leak. The signed URL is the permission (works without the cookie, e.g. in
+`<img>`), which is why it expires quickly. The `Storage` interface keeps this working with
+R2 later: R2 presigned URLs replace ours, and the paid check at issue time already exists.
+
+## 2026-12-04 — Upload: type from the bytes; originals re-encoded without metadata (part 7)
+**What:** The type comes from magic bytes (JPEG, PNG, HEIF `ftyp` brands) and must agree with
+Pillow's own detection; extension and Content-Type are ignored. Width x height is read from
+the header and refused above `upload_max_pixels` before any decoding. The EXIF orientation
+is applied, colours are converted to sRGB, and a new JPEG (q95, no chroma subsampling) is
+written from the pixels alone. HEIC via pillow-heif.
+**Why:** The file name and Content-Type are chosen by the uploader. A small file can declare
+an enormous image (decompression bomb). Writing a fresh file is the simplest way to be sure
+no metadata (GPS, serial numbers, XMP) survives; q95 4:4:4 loses very little before the
+engine runs. Pillow's global pixel limit is left alone, because the engine shares it.
+
+## 2026-12-04 — Schema changes for parts 7–9
+**What:** `users`: `is_guest`, nullable `name`/`mobile`/`password_hash`, partial unique
+index on `lower(email)`. `subject_type`: `adult | child | infant` (child = under 10,
+infant = under 1 relaxations). `jobs`: `photo_id`, `run_after`, `locked_until`, `result`
+(the customer report). `validation_results.value/threshold`: JSONB. Orders record
+`rule_version`; the rule files are synced into `document_rules` (+ versions) at start-up and
+the worker processes a photo with the order's version.
+**Why:** Needed by the guest flow, the queue and the structured report (check values are
+often lists like `[lo, hi]`, which NUMERIC cannot hold). A test checks that `schema.sql`,
+the Alembic migration and the models describe the same schema.
