@@ -197,9 +197,11 @@ QUALITY: dict[str, float] = {
                                         # scored 0.78 (fixture), so only a clear smile fails
     "mouth_gap_warn": 0.04,
     "mouth_gap_fail": 0.08,
-    # sharpness: Laplacian variance of the face, resized to SHARPNESS_FACE_WIDTH_PX wide
-    "sharpness_warn": 20.0,             # webcam photos measured 26-59
-    "sharpness_fail": 10.0,
+    # sharpness: Laplacian variance of the face, resized to SHARPNESS_FACE_WIDTH_PX wide and
+    # contrast-normalised to SHARPNESS_NORM_STD. Labelled set (part 6b): blurred variants
+    # 4.8 / 7.0; every photo that is not blurred 39-246 (lowest: classroom rotated 8 deg).
+    "sharpness_warn": 25.0,
+    "sharpness_fail": 15.0,
     # exposure: mean face luma (0-255) and share of face pixels at >= CLIP_LUMA
     "face_luma_min": 60.0,
     "face_luma_max": 215.0,
@@ -241,6 +243,8 @@ HEAD_SIDE_EDGE_FRAC = 0.005            # "touches the side" = mask within this s
 HEAD_SIDE_ROWS_BELOW_EYES = 1.0        # head_touches_side rows end this share of eye-to-chin below the
                                        # eyes: 1.0 = at the chin (hair below the chin is ignored)
 SHARPNESS_FACE_WIDTH_PX = 256         # face resized to this width before the Laplacian
+SHARPNESS_NORM_STD = 50.0              # face crop's luma scaled to this std first (contrast-independent)
+SHARPNESS_MIN_STD = 5.0                # ...but never divided by less than this (flat crop: no fake detail)
 CLIP_LUMA = 250                        # luma at or above this counts as clipped (washed out)
 BG_ANALYSIS_MAX_SIDE = 480             # background analysed at this size (speed; it is smooth)
 BG_ALPHA_MAX = 0.1                     # alpha below this = background pixel...

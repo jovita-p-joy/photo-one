@@ -258,7 +258,14 @@ def check_expression(face, expression, t: dict, relaxed: bool = False) -> Check:
 
 def sharpness_value(image: np.ndarray, face) -> float:
     """Laplacian variance of the face box, resized to a fixed width first so that a large
-    photo and a small one of the same sharpness score the same."""
+    photo and a small one of the same sharpness score the same.
+
+    Contrast-normalised: the crop's brightness is scaled to a fixed standard deviation
+    (SHARPNESS_NORM_STD) before the Laplacian. Laplacian variance grows with the SQUARE of
+    the contrast, so a dark or flat photo scored as "blurry" without being blurred (eval
+    classroom__dark: 9 -> 63 after normalising). The mean does not matter: the Laplacian
+    of a constant is 0. A floor on the std (SHARPNESS_MIN_STD) stops a nearly uniform crop's
+    noise being blown up into fake detail."""
     b = face.box
     h, w = image.shape[:2]
     x0, y0 = max(0, int(b.x)), max(0, int(b.y))
@@ -268,7 +275,8 @@ def sharpness_value(image: np.ndarray, face) -> float:
         return 0.0
     tw = config.SHARPNESS_FACE_WIDTH_PX
     th = max(1, round(crop.shape[0] * tw / crop.shape[1]))
-    crop = cv2.resize(crop, (tw, th), interpolation=cv2.INTER_AREA)
+    crop = cv2.resize(crop, (tw, th), interpolation=cv2.INTER_AREA).astype(np.float64)
+    crop *= config.SHARPNESS_NORM_STD / max(float(crop.std()), config.SHARPNESS_MIN_STD)
     return float(cv2.Laplacian(crop, cv2.CV_64F).var())
 
 
@@ -551,7 +559,8 @@ def run_checks(analysis, document, *, upscale: float | None = None, measured: di
                side_touch: dict[str, float] | None = None, face_side_gap: float | None = None) -> list[Check]:
     """Every quality check for one photo (pipeline.Analysis) and one document.
 
-    upscale:  largest output px per source px over the cropped outputs (None: no crop made).
+    upscale:  largest output px per source px over the cropped outputs, refused crops
+              included (the scale they would have used); None when no crop was planned.
     measured: the verify step's numbers for the first cropped output (head_pct, eye_y,
               height), or None when no cropped output was made.
     crop_box: source-pixel box the first cropped output is cut from (for the background

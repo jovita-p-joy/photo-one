@@ -317,6 +317,30 @@ def test_blurred_photo_fails_sharpness(fx):
     assert checks.check_sharpness(fx.image, fx.face, T).level != "fail"
 
 
+def test_sharpness_ignores_brightness_and_contrast():
+    """The same detail, darker and flatter, must score (almost) the same: the crop is
+    contrast-normalised before the Laplacian (part 6b)."""
+    from types import SimpleNamespace
+
+    rng = np.random.default_rng(0)
+    detail = cv2.GaussianBlur(rng.integers(0, 256, (300, 300)).astype(np.float32), (0, 0), 1.5)
+    detail = cv2.normalize(detail, None, 40, 220, cv2.NORM_MINMAX)
+    rgb = np.repeat(detail[..., None], 3, axis=2).astype(np.uint8)
+    face = SimpleNamespace(box=SimpleNamespace(x=0, y=0, width=300, height=300))
+    base = checks.sharpness_value(rgb, face)
+    dark = checks.sharpness_value((rgb * 0.4).astype(np.uint8), face)            # darker
+    flat = checks.sharpness_value((rgb * 0.3 + 120).astype(np.uint8), face)      # less contrast
+    assert dark == pytest.approx(base, rel=0.1) and flat == pytest.approx(base, rel=0.1)
+    # A uniform crop has no detail: the std floor stops noise being blown up.
+    assert checks.sharpness_value(np.full((300, 300, 3), 128, np.uint8), face) == 0.0
+
+
+@needs_photo
+def test_dark_photo_does_not_fail_sharpness(fx):
+    dark = (fx.image.astype(np.float32) * 0.55).astype(np.uint8)
+    assert checks.check_sharpness(dark, fx.face, T).level == "pass"
+
+
 @needs_photo
 def test_side_shadow_fails_lighting(fx):
     shadowed = fx.image.copy()
@@ -657,3 +681,39 @@ def test_eval_hair_only_does_not_fail_the_photo(eval_runs):
 def test_eval_background(eval_runs, name, slug, level):
     c = _quality(eval_runs, name, slug, "background")
     assert c.level == level, c.value
+
+# ------------------------------------------------------------ eval variants (regression)
+# Made by scripts/make_variants.py into eval/variants (gitignored): run only where they exist.
+
+VARIANTS = EVAL.parent / "variants"
+needs_variants = pytest.mark.skipif(
+    not all((VARIANTS / f"{n}.jpg").exists() for n in ("classroom__dark", "perfect__blurred", "classroom__blurred"))
+    or not config.FACE_LANDMARKER_MODEL.exists(),
+    reason="needs backend/eval/variants (run scripts/make_variants.py) and the models",
+)
+
+
+@needs_variants
+@pytest.mark.parametrize("name, level", [("classroom__dark", "pass"), ("perfect__blurred", "fail"),
+                                         ("classroom__blurred", "fail")])
+def test_eval_variant_sharpness(name, level):
+    """A darkened photo is not called blurry; a blurred one still fails (part 6b)."""
+    from engine.face import measure_face, refine_face
+    from engine.image_io import load_image
+
+    image = load_image(VARIANTS / f"{name}.jpg")
+    face = refine_face(image, measure_face(image)).face
+    c = checks.check_sharpness(image, face, T)
+    assert c.level == level, c.value
+
+
+@needs_variants
+def test_eval_lowres_reports_resolution_when_crop_is_refused():
+    """us-passport refuses the crop on perfect (no room around the head) but must still say
+    the photo is too low-resolution, so every reason is reported at once (part 6b)."""
+    from engine.image_io import load_image
+    from engine.pipeline import analyse, process_document
+
+    r = process_document(analyse(load_image(VARIANTS / "perfect__lowres.jpg")), RULES["us-passport"])
+    failed = {c.id for c in r.problems() if c.level == "fail"}
+    assert "resolution" in failed and any(i.startswith("crop_space") for i in failed), failed
