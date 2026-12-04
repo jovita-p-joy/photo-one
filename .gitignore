@@ -41,3 +41,5 @@ backend/tests/fixtures/*.png
 **/eval/**/*.gif
 **/eval/**/*.html
 **/eval/**/*.pdf
+# Debug overlays anywhere in the backend (e.g. face_debug.png): real faces.
+backend/**/*_debug.png
