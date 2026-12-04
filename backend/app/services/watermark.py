@@ -11,10 +11,12 @@ import io
 import math
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 ANGLE_DEG = 30      # text slope
-OPACITY = 0.38      # how strong the text is (0-1)
+OPACITY = 0.6       # how strong the white letters are (0-1)
+OUTLINE_OPACITY = 0.55  # how strong their dark edge is (0-1)
+OUTLINE_GREY = 40   # colour of the edge (0 = black)
 
 
 def make_preview(rgb: np.ndarray, text: str, max_px: int, quality: int) -> tuple[bytes, int, int]:
@@ -40,15 +42,17 @@ def make_preview(rgb: np.ndarray, text: str, max_px: int, quality: int) -> tuple
             draw.text((x + offset, y), text, fill=255, font=font)
     layer = layer.rotate(ANGLE_DEG, resample=Image.Resampling.BICUBIC)
     x0, y0 = (side - w) // 2, (side - h) // 2
-    mask = layer.crop((x0, y0, x0 + w, y0 + h)).point(lambda v: int(v * OPACITY))
+    letters = layer.crop((x0, y0, x0 + w, y0 + h))
+    # The edge: the letters grown by ~1-2 px in every direction (a max filter).
+    edge = letters.filter(ImageFilter.MaxFilter(3 if min(w, h) < 400 else 5))
 
-    # White text with a faint dark outline effect: visible on light and dark backgrounds.
+    # White letters with a dark edge. White alone vanishes on a white background (at any
+    # opacity) and dark alone vanishes on dark hair; the pair shows up on both.
     base = np.asarray(img, dtype=np.float32)
-    m = np.asarray(mask, dtype=np.float32)[..., None] / 255.0
-    shadow = np.asarray(mask.transform(mask.size, Image.Transform.AFFINE, (1, 0, -1, 0, 1, -1)),
-                        dtype=np.float32)[..., None] / 255.0
-    out = base * (1 - shadow * 0.6)          # darken just below-right of the text
-    out = out * (1 - m) + 255.0 * m          # then the white text on top
+    m = np.asarray(letters, dtype=np.float32)[..., None] / 255.0 * OPACITY
+    e = np.asarray(edge, dtype=np.float32)[..., None] / 255.0 * OUTLINE_OPACITY
+    out = base * (1 - e) + OUTLINE_GREY * e  # dark edge first...
+    out = out * (1 - m) + 255.0 * m          # ...then the white letters on top
     result = Image.fromarray(np.clip(out, 0, 255).astype(np.uint8))
 
     buf = io.BytesIO()

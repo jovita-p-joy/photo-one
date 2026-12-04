@@ -22,3 +22,12 @@ def test_preview_is_small_and_marked():
 def test_preview_never_enlarges():
     data, w, h = make_preview(np.zeros((100, 80, 3), np.uint8), "X", 600, 70)
     assert (w, h) == (80, 100)
+
+
+def test_watermark_visible_on_white_and_on_black():
+    # White text alone disappears on a white background; the dark edge must show there,
+    # and the white letters must show on black.
+    for colour, visible in ((255, lambda px: px < 200), (0, lambda px: px > 100)):
+        data, _, _ = make_preview(np.full((1200, 960, 3), colour, np.uint8), "PREVIEW · Photo One", 600, 70)
+        px = np.asarray(Image.open(io.BytesIO(data)).convert("L"), dtype=np.int16)
+        assert visible(px).mean() > 0.03, f"watermark not visible on background {colour}"
