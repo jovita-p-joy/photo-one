@@ -1,0 +1,109 @@
+r"""The job queue: rows in the jobs table, claimed with SELECT ... FOR UPDATE SKIP LOCKED.
+
+Life of a job:  queued --claim--> processing --done--> done
+                                       \--error--> queued again (after a backoff), until
+                                                   attempts == job_max_attempts --> failed
+
+claim() is ONE short transaction: it picks the oldest runnable job, marks it processing and
+commits at once. The slow engine work then runs with no transaction open.
+- FOR UPDATE locks the chosen row; SKIP LOCKED makes another worker's claim skip rows that are
+  locked right now instead of waiting, so two workers never get the same job.
+- locked_until: if a worker dies mid-job the row would stay "processing" forever, so a
+  processing job whose locked_until has passed can be claimed again (counts as an attempt).
+"""
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from app.config import get_settings
+from app.models import Job
+
+CLAIM_SQL = text("""
+    UPDATE jobs
+       SET status = 'processing',
+           attempts = attempts + 1,
+           started_at = now(),
+           locked_until = now() + make_interval(secs => :lock_s)
+     WHERE id = (
+            SELECT id FROM jobs
+             WHERE (status = 'queued' AND run_after <= now())
+                OR (status = 'processing' AND locked_until < now())
+             ORDER BY created_at
+             LIMIT 1
+             FOR UPDATE SKIP LOCKED)
+ RETURNING id, order_id, photo_id, job_type, attempts
+""")
+
+
+@dataclass(frozen=True)
+class ClaimedJob:
+    id: uuid.UUID
+    order_id: uuid.UUID
+    photo_id: uuid.UUID | None
+    job_type: str
+    attempts: int   # including this one
+
+
+def enqueue(session: Session, order_id: uuid.UUID, photo_id: uuid.UUID | None,
+            job_type: str = "process_photo") -> Job:
+    """Add a job (caller commits, so the job is created in the same transaction as its photo)."""
+    job = Job(order_id=order_id, photo_id=photo_id, job_type=job_type, status="queued")
+    session.add(job)
+    return job
+
+
+def claim(session: Session) -> ClaimedJob | None:
+    """Take the next runnable job, or None. Commits."""
+    s = get_settings()
+    row = session.execute(CLAIM_SQL, {"lock_s": s.job_timeout_s + s.job_lock_grace_s}).first()
+    session.commit()
+    return ClaimedJob(*row) if row else None
+
+
+def backoff_s(attempts: int) -> int:
+    """Seconds to wait before the next try after `attempts` failed tries."""
+    steps = get_settings().job_retry_backoff_s
+    return steps[min(attempts, len(steps)) - 1] if steps else 0
+
+
+def _owned(session: Session, claimed: ClaimedJob) -> Job | None:
+    """The job row, locked, if this claim still owns it. A worker that ran past locked_until
+    may have lost the job to another worker (a newer attempt): it must not overwrite that."""
+    # populate_existing: always re-read the row, never trust a copy cached in this session.
+    job = session.get(Job, claimed.id, with_for_update=True, populate_existing=True)
+    if job is None or job.status != "processing" or job.attempts != claimed.attempts:
+        return None
+    return job
+
+
+def mark_done(session: Session, claimed: ClaimedJob, result: dict) -> bool:
+    """Caller commits (together with the job's outputs). False if the claim was lost."""
+    job = _owned(session, claimed)
+    if job is None:
+        return False
+    job.status, job.result, job.error = "done", result, None
+    job.finished_at, job.locked_until = datetime.now(timezone.utc), None
+    return True
+
+
+def mark_error(session: Session, claimed: ClaimedJob, error: str) -> str | None:
+    """Record a failed attempt: back to the queue after a backoff, or 'failed' when out of
+    attempts. Returns the new status (None if the claim was lost). Commits."""
+    job = _owned(session, claimed)
+    if job is None:
+        session.rollback()
+        return None
+    now = datetime.now(timezone.utc)
+    job.error = error[:2000]
+    job.locked_until = None
+    if job.attempts >= get_settings().job_max_attempts:
+        job.status, job.finished_at = "failed", now
+    else:
+        job.status, job.run_after = "queued", now + timedelta(seconds=backoff_s(job.attempts))
+    session.commit()
+    return job.status
