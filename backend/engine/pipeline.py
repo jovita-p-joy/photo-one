@@ -308,8 +308,13 @@ def source_for(analysis: Analysis, document: Document) -> tuple[np.ndarray, tupl
 
 
 def _finish(result: ProcessResult, analysis: Analysis, document: Document, plans: list[CropPlan],
-            age_group: str | None, debug: bool) -> ProcessResult:
-    """Quality checks, verdict and status (see ProcessResult)."""
+            age_group: str | None, debug: bool, refused_scales: list[float] | None = None) -> ProcessResult:
+    """Quality checks, verdict and status (see ProcessResult).
+
+    refused_scales: the scale each REFUSED crop would have used. The resolution check counts
+    them too, so a low-resolution photo whose crop is refused hears both reasons at once.
+    """
+    scales = [p.scale for p in plans] + list(refused_scales or [])
     first = next((r for r in result.reports if r.cropped and "head_pct" in r.measured), None)
     # Worst side contact over every cropped output (outputs of one document can differ in
     # aspect ratio, so one may touch where another does not).
@@ -318,7 +323,7 @@ def _finish(result: ProcessResult, analysis: Analysis, document: Document, plans
     gaps = [r.measured["face_side_gap"] for r in result.reports if "face_side_gap" in r.measured]
     result.quality = run_checks(
         analysis, document,
-        upscale=max((p.scale for p in plans), default=None),
+        upscale=max(scales, default=None),
         measured=first.measured if first else None,
         crop_box=plans[0].box if plans else None,
         age_group=age_group,
@@ -350,6 +355,7 @@ def process_document(analysis: Analysis, document: Document, debug: bool = False
     """
     result = ProcessResult(document.slug, ok=False, failures=[], analysis=analysis.to_dict())
     plans: list[CropPlan] = []
+    refused_scales: list[float] = []
     if analysis.face.face is None:
         result.failures.append(Check.from_bool("face_found", False, 0, 1, analysis.face.reason or RETAKE))
         return _finish(result, analysis, document, plans, age_group, debug)
@@ -364,6 +370,8 @@ def process_document(analysis: Analysis, document: Document, debug: bool = False
                 plan = compute_crop(analysis.face, analysis.head, document, output)
                 if isinstance(plan, CropFailure):
                     result.failures.extend(plan.checks)
+                    if plan.scale is not None:
+                        refused_scales.append(plan.scale)
                     continue
                 plans.append(plan)
                 rendered = render_output(apply_crop(src, plan, pad_rgb), output)
@@ -389,7 +397,7 @@ def process_document(analysis: Analysis, document: Document, debug: bool = False
     if result.failures:
         # A document is all or nothing: a customer cannot use half of it.
         result.outputs.clear()
-        return _finish(result, analysis, document, plans, age_group, debug)
+        return _finish(result, analysis, document, plans, age_group, debug, refused_scales)
 
     prints = [(o, r) for o in document.outputs for r in result.outputs if r.output_id == o.id and o.kind == "print"]
     if prints:

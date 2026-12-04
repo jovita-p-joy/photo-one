@@ -69,9 +69,12 @@ class CropPlan:
 class CropFailure:
     output_id: str
     checks: list[Check]              # one failed check per side that does not fit
+    # The output px per source px the crop WOULD have used: the resolution check still runs
+    # on a refused crop, so the customer hears every reason at once (part 6b).
+    scale: float | None = None
 
     def to_dict(self) -> dict:
-        return {"output_id": self.output_id, "checks": [c.to_dict() for c in self.checks]}
+        return {"output_id": self.output_id, "checks": [c.to_dict() for c in self.checks], "scale": self.scale}
 
 
 def _head_in_frame(face: FaceMeasurement, head: HeadTop, document: Document, straighten: bool):
@@ -161,7 +164,7 @@ def compute_crop(face: FaceMeasurement, head: HeadTop, document: Document, outpu
             for side, px in pad.items()
             if px > 0
         ]
-        return CropFailure(output.id, checks)
+        return CropFailure(output.id, checks, scale=float(scale))
 
     # cv2 angles are counter-clockwise-positive on screen, and roll > 0 means the face is
     # turned counter-clockwise, so rotating by -roll levels the eyes.
