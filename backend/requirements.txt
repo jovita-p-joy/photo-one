@@ -24,3 +24,15 @@ onnxruntime==1.32.0
 # Foreground colour estimation at the cut-out edge, so no halo of the old background
 # remains (estimate_foreground_ml). Pulls in numba + scipy.
 pymatting==1.1.16
+
+# Web layer (parts 7-9)
+# Database migrations.
+alembic==1.20.1
+# FastAPI needs it to parse multipart/form-data uploads.
+python-multipart==0.0.34
+# HEIC/HEIF (iPhone photos) as a Pillow plugin.
+pillow-heif==1.9.0
+# argon2id password hashing.
+argon2-cffi==25.1.0
+# Signs and reads the session JWT (HS256).
+PyJWT==2.15.1

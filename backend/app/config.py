@@ -1,4 +1,8 @@
-"""App settings, loaded from environment variables or backend/.env."""
+"""App settings, loaded from environment variables or backend/.env.
+
+Every web-layer limit (upload size, rate limits, job retries, URL expiry, preview size) lives
+here so it can be changed without touching code. Engine thresholds stay in engine/config.py.
+"""
 from functools import lru_cache
 from pathlib import Path
 
@@ -13,6 +17,59 @@ class Settings(BaseSettings):
 
     # e.g. postgresql+psycopg://postgres:secret@localhost:5432/photo_one
     database_url: str
+    # "development" enables dev-only helpers (scripts/dev_mark_paid.py). Anything else = production.
+    environment: str = "production"
+
+    # ---- Auth ----
+    # Long random strings (python -c "import secrets; print(secrets.token_urlsafe(48))").
+    # Two different keys: leaking one must not let someone forge the other.
+    jwt_secret: str
+    signing_secret: str
+    session_days: int = 7
+    session_cookie_name: str = "session"
+    # Secure cookies are only sent over HTTPS. Browsers treat http://localhost as secure,
+    # so this can stay True in development too.
+    cookie_secure: bool = True
+    password_min_length: int = 8
+    # Browser origin of the Next.js app (CORS with cookies needs an exact origin, not "*").
+    frontend_origin: str = "http://localhost:3000"
+
+    # ---- Storage ----
+    storage_dir: Path = BACKEND_DIR / "storage"
+
+    # ---- Uploads ----
+    upload_max_mb: float = 15
+    # Decompression-bomb guard: a small file can declare a huge image. Checked from the header
+    # before any pixels are decoded. 40 MP covers every phone camera we expect.
+    upload_max_pixels: int = 40_000_000
+    # Stored originals are re-encoded (to drop all metadata) at this JPEG quality.
+    original_jpeg_quality: int = 95
+
+    # ---- Rate limits (in-process sliding window: count per window seconds) ----
+    upload_rate_per_ip: int = 10
+    upload_rate_per_user: int = 10
+    upload_rate_window_s: int = 600
+    auth_rate_per_ip: int = 20
+    auth_rate_window_s: int = 600
+
+    # ---- Jobs / worker ----
+    job_max_attempts: int = 3
+    job_timeout_s: int = 180
+    # Extra time before another worker may take over a job whose worker died.
+    job_lock_grace_s: int = 60
+    # Wait before retry n (1-based); the last value repeats.
+    job_retry_backoff_s: list[int] = [10, 60]
+    worker_poll_s: float = 1.0
+
+    # ---- Files ----
+    signed_url_ttl_s: int = 300
+    preview_max_px: int = 600
+    preview_jpeg_quality: int = 70
+    watermark_text: str = "PREVIEW · Photo One"
+
+    @property
+    def upload_max_bytes(self) -> int:
+        return int(self.upload_max_mb * 1024 * 1024)
 
 
 @lru_cache
