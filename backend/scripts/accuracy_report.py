@@ -7,7 +7,8 @@ From backend\:
 
 Labels: eval\labels.csv (real photos in eval\photos) and eval\variants\labels.csv (synthetic,
 made by make_variants.py). Columns: photo, edits_verdict, edits_failed, no_edits_verdict,
-no_edits_failed, note. "edits" = a document with edits_allowed true, "no_edits" = false.
+no_edits_failed, note, and optionally edits_warned / no_edits_warned (checks expected to WARN,
+not fail). "edits" = a document with edits_allowed true, "no_edits" = false.
 
 It only REPORTS. It never changes a threshold: you read the mismatches (measured value next
 to the threshold) and decide what to tune in engine/config.py. See DECISIONS.md, part 6.
@@ -16,7 +17,8 @@ How a result is scored:
 - Verdict: expected "pass" matches an actual pass OR warn (a warned photo is still usable).
 - Per check id, for each photo x document: true pass, true fail, FALSE FAIL (the check failed
   but should not have: a good photo rejected for that reason) or MISSED FAIL (it should have
-  failed but did not, or never ran).
+  failed but did not, or never ran). For a check expected to WARN: true warn, missed warn (it
+  passed or never ran), or false fail (it failed).
 - Check ids are normalised: crop_space_top/left/right -> crop_space, and the file / output
   prefix of verify ids is dropped ("x.jpg:pixel_size" -> "pixel_size").
 False fails are shown first and in red: telling a customer with a good photo to retake is
@@ -72,13 +74,16 @@ def simple_verdict(level: str) -> str:
     return "fail" if level == "fail" else "pass"
 
 
-def classify(expected_failed: set[str], actual: dict) -> dict[str, str]:
-    """Check id -> true_pass / true_fail / false_fail / missed_fail, for every id that ran
-    or was expected to fail."""
+def classify(expected_failed: set[str], actual: dict, expected_warned: set[str] = frozenset()) -> dict[str, str]:
+    """Check id -> true_pass / true_fail / false_fail / missed_fail / true_warn / missed_warn,
+    for every id that ran or was expected to fail or warn."""
     out = {}
-    for cid in sorted(expected_failed | set(actual)):
+    for cid in sorted(expected_failed | set(expected_warned) | set(actual)):
         failed = cid in actual and actual[cid].level == "fail"
-        if cid in expected_failed:
+        if cid in expected_warned and cid not in expected_failed:
+            warned = cid in actual and actual[cid].level == "warn"
+            out[cid] = "false_fail" if failed else "true_warn" if warned else "missed_warn"
+        elif cid in expected_failed:
             out[cid] = "true_fail" if failed else "missed_fail"
         else:
             out[cid] = "false_fail" if failed else "true_pass"
@@ -105,6 +110,7 @@ class Run:
     note: str
     expected_verdict: str
     expected_failed: set[str]
+    expected_warned: set[str] = field(default_factory=set)
     actual_verdict: str = "fail"        # pass / warn / fail (engine)
     actual: dict = field(default_factory=dict)
     outcomes: dict[str, str] = field(default_factory=dict)
@@ -129,7 +135,7 @@ class Run:
 
     @property
     def mismatch(self) -> bool:
-        return not self.verdict_ok or any(o in ("false_fail", "missed_fail") for o in self.outcomes.values())
+        return not self.verdict_ok or any(o in WRONG for o in self.outcomes.values())
 
 
 def jpeg_b64(rgb, width: int = THUMB_WIDTH) -> str:
@@ -167,9 +173,10 @@ def run_all(rows: list[dict], docs: dict[str, object]):
             verify = [c for rep in r.reports for c in rep.checks]
             run = Run(row["photo"], group, doc.slug, row["note"],
                       row[f"{group}_verdict"].strip(), set(row[f"{group}_failed"].split()),
+                      expected_warned=set((row.get(f"{group}_warned") or "").split()),
                       actual_verdict=r.verdict, actual=actual_checks(r.quality + r.failures + verify),
                       ms=ms)
-            run.outcomes = classify(run.expected_failed, run.actual)
+            run.outcomes = classify(run.expected_failed, run.actual, run.expected_warned)
             if "checks" in r.debug:
                 run.debug_b64 = jpeg_b64(r.debug["checks"])
             photo["runs"].append(run)
@@ -187,13 +194,14 @@ def per_check_counts(runs: list[Run]) -> dict[str, dict[str, int]]:
     counts: dict[str, dict[str, int]] = {}
     for r in runs:
         for cid, outcome in r.outcomes.items():
-            counts.setdefault(cid, {"true_pass": 0, "true_fail": 0, "false_fail": 0, "missed_fail": 0})[outcome] += 1
+            counts.setdefault(cid, {k: 0 for k in OUTCOMES})[outcome] += 1
     return counts
 
 
 def summary(runs: list[Run], photos: list[dict]) -> dict:
     ff = sum(o == "false_fail" for r in runs for o in r.outcomes.values())
     mf = sum(o == "missed_fail" for r in runs for o in r.outcomes.values())
+    mw = sum(o == "missed_warn" for r in runs for o in r.outcomes.values())
     n_photos = max(len(photos), 1)
     analyse_ms = sum(p["analyse_ms"] for p in photos) / n_photos
     docs_ms = sum(r.ms for r in runs) / n_photos
@@ -205,6 +213,7 @@ def summary(runs: list[Run], photos: list[dict]) -> dict:
         "verdict_ok": sum(r.verdict_ok for r in runs),
         "false_fails": ff,
         "missed_fails": mf,
+        "missed_warns": mw,
         "cost": FALSE_FAIL_WEIGHT * ff + mf,
         "analyse_ms": analyse_ms,
         "docs_ms": docs_ms,
@@ -240,7 +249,10 @@ JS = """
 function zoom(img){const z=document.getElementById('zoom');z.querySelector('img').src=img.src;z.style.display='flex'}
 """
 
-OUTCOME_TEXT = {"false_fail": "FALSE FAIL (good photo rejected)", "missed_fail": "missed fail"}
+OUTCOMES = ("true_pass", "true_fail", "false_fail", "missed_fail", "true_warn", "missed_warn")
+WRONG = ("false_fail", "missed_fail", "missed_warn")     # outcomes that count as a mismatch
+OUTCOME_TEXT = {"false_fail": "FALSE FAIL (good photo rejected)", "missed_fail": "missed fail",
+                "missed_warn": "missed warning"}
 
 
 def _e(x) -> str:
@@ -277,7 +289,7 @@ def render(photos: list[dict], runs: list[Run], s: dict, docs: dict) -> str:
     out.append(f"<div class='tile ff'><b>{s['good_rejected']}</b><span>good photos REJECTED "
                f"(of {s['good_total']} that should pass)<br>{s['false_fails']} false-fail checks in total</span></div>")
     out.append(f"<div class='tile'><b>{s['missed_fails']}</b><span>missed fails (checks that should have failed)"
-               f"<br>{s['bad_accepted']} bad photos accepted</span></div>")
+               f"<br>{s['bad_accepted']} bad photos accepted &middot; {s['missed_warns']} missed warnings</span></div>")
     acc_cls = "good" if s["verdict_ok"] == s["runs"] else ""
     out.append(f"<div class='tile {acc_cls}'><b>{s['verdict_ok']}/{s['runs']}</b><span>verdicts correct</span></div>")
     out.append(f"<div class='tile'><b>{s['cost']}</b><span>customer cost = {FALSE_FAIL_WEIGHT} x false fails"
@@ -294,9 +306,12 @@ def render(photos: list[dict], runs: list[Run], s: dict, docs: dict) -> str:
     for p in photos:
         for i, r in enumerate(p["runs"]):
             cls = "rejected" if r.good_rejected else "mismatch" if r.mismatch else ""
-            wrong = [f"<span class='fail'>{_e(c)}</span> (false fail)" if o == "false_fail" else f"{_e(c)} (missed)"
-                     for c, o in r.outcomes.items() if o in ("false_fail", "missed_fail")]
+            wrong = [f"<span class='fail'>{_e(c)}</span> (false fail)" if o == "false_fail"
+                     else f"{_e(c)} (missed warning)" if o == "missed_warn" else f"{_e(c)} (missed)"
+                     for c, o in r.outcomes.items() if o in WRONG]
             exp = _lvl(r.expected_verdict) + (f"<br>{_e(' '.join(sorted(r.expected_failed)))}" if r.expected_failed else "")
+            if r.expected_warned:
+                exp += f"<br><small>warn: {_e(' '.join(sorted(r.expected_warned)))}</small>"
             first = (f"<td rowspan='{len(p['runs'])}'>{_img(p['thumb'], p['name'])}<br><b>{_e(p['name'])}</b>"
                      f"<br><small>{_e(p['note'])}</small><br><small>analyse {p['analyse_ms'] / 1000:.1f} s</small></td>"
                      if i == 0 else "")
@@ -308,20 +323,22 @@ def render(photos: list[dict], runs: list[Run], s: dict, docs: dict) -> str:
 
     # ---- per check
     counts = per_check_counts(runs)
-    order = sorted(counts, key=lambda c: (-counts[c]["false_fail"], -counts[c]["missed_fail"], c))
+    order = sorted(counts, key=lambda c: (-counts[c]["false_fail"], -counts[c]["missed_fail"],
+                                          -counts[c]["missed_warn"], c))
     out.append("<h2>Per check</h2><p>Counted over every photo x document where the check ran or was expected "
                "to fail. <b>False fail</b> = the check rejected a photo it should have passed.</p>")
     out.append("<table><tr><th>check</th><th class='ffcol'>false fails</th><th>missed fails</th>"
-               "<th>true fails</th><th>true passes</th></tr>")
+               "<th>true fails</th><th>true passes</th><th>true warns</th><th>missed warns</th></tr>")
     for c in order:
         n = counts[c]
         ff_cls = "ffcol" if n["false_fail"] else "ffcol zero"
         out.append(f"<tr><td>{_e(c)}</td><td class='{ff_cls}'>{n['false_fail']}</td><td>{n['missed_fail']}</td>"
-                   f"<td>{n['true_fail']}</td><td>{n['true_pass']}</td></tr>")
+                   f"<td>{n['true_fail']}</td><td>{n['true_pass']}</td><td>{n['true_warn']}</td>"
+                   f"<td>{n['missed_warn']}</td></tr>")
     out.append("</table>")
 
     # ---- mismatch details
-    details = [(r, c, o) for r in runs for c, o in r.outcomes.items() if o in ("false_fail", "missed_fail")]
+    details = [(r, c, o) for r in runs for c, o in r.outcomes.items() if o in WRONG]
     details.sort(key=lambda x: (x[2] != "false_fail", x[1], x[0].photo))
     out.append("<h2>Mismatches: measured value vs threshold</h2>"
                "<p>Use these to decide whether a threshold in <code>engine/config.py</code> needs tuning, "
@@ -375,7 +392,7 @@ def main(argv: list[str] | None = None) -> int:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(render(photos, runs, s, docs), encoding="utf-8")
     print(f"\ngood photos rejected: {s['good_rejected']}/{s['good_total']}   false fails: {s['false_fails']}   "
-          f"missed fails: {s['missed_fails']}   verdicts correct: {s['verdict_ok']}/{s['runs']}   "
+          f"missed fails: {s['missed_fails']}   missed warns: {s['missed_warns']}   verdicts correct: {s['verdict_ok']}/{s['runs']}   "
           f"avg {s['total_ms'] / 1000:.1f} s/photo")
     print(f"saved {args.out.resolve()}")
     return 0

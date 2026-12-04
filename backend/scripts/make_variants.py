@@ -8,7 +8,8 @@ plus eval\variants\labels.csv (same columns as eval\labels.csv). eval\variants i
 (the variants are real faces).
 
 How the labels are made: each variant's label = its base photo's label (eval\labels.csv)
-PLUS the checks that the defect we add must break (VARIANTS below). The labels come from
+PLUS the checks that the defect we add must break (VARIANTS below), and the checks it is
+expected only to WARN on (the *_warned columns). The labels come from
 what we did to the photo, never from running the checks, so the report can catch the checks
 being wrong. The engine is used only for geometry: the face box (where to centre the blur,
 the light ramp, the rotation) and the person mask (to swap in a busy background).
@@ -38,23 +39,25 @@ LABELS = BACKEND / "eval" / "labels.csv"
 BASES = ("perfect.jpg", "classroom.jpg")
 SEED = 6
 
-# variant name -> (checks it adds for edits documents, checks it adds for no_edits documents,
-#                  note). Why each one, in short:
-VARIANTS: dict[str, tuple[list[str], list[str], str]] = {
+# variant name -> (checks it must FAIL for edits documents, ... for no_edits documents,
+#                  checks it must only WARN on (both groups), note). Why each one, in short:
+VARIANTS: dict[str, tuple[list[str], list[str], list[str], str]] = {
     # The whole photo darker: the face too dark; the wall turns grey (no longer white/light).
-    "dark": (["exposure"], ["exposure", "background"], "brightness x0.55"),
-    "overexposed": (["exposure"], ["exposure"], "brightness x2.6, clipped"),
-    "blurred": (["sharpness"], ["sharpness"], "Gaussian blur, sigma 3% of face width"),
+    "dark": (["exposure"], ["exposure", "background"], [], "brightness x0.55"),
+    "overexposed": (["exposure"], ["exposure"], [], "brightness x2.6, clipped"),
+    "blurred": (["sharpness"], ["sharpness"], [], "Gaussian blur, sigma 3% of face width"),
     # Edits allowed: we straighten up to roll_max_straighten_deg, so 8 deg is fixed and 15 deg
     # (about 16-17 deg in total with the photo's own tilt) is only a warning. No edits: any
     # visible tilt fails.
-    "rot8": ([], ["pose"], "rotated 8 deg (adds to the existing tilt)"),
-    "rot15": ([], ["pose"], "rotated 15 deg (adds to the existing tilt); edits: pose warn only"),
-    "lowres": (["resolution"], ["resolution"], "downscaled x0.25"),
+    "rot8": ([], ["pose"], [], "rotated 8 deg (adds to the existing tilt)"),
+    "rot15": ([], ["pose"], [], "rotated 15 deg (adds to the existing tilt); edits: pose warn only"),
+    "lowres": (["resolution"], ["resolution"], [], "downscaled x0.25"),
     # Light ramp across the face; it also falls across the wall, which becomes uneven.
-    "sidelit": (["lighting"], ["lighting", "background"], "light ramp 1.0 -> 0.35 across the face"),
+    # Lighting is expected to WARN, not fail: the fail threshold stays lenient because a
+    # stricter one would sit too close to real photos in ordinary room light (DECISIONS, 6b).
+    "sidelit": ([], ["background"], ["lighting"], "light ramp 1.0 -> 0.35 across the face"),
     # Edits allowed: the background is replaced, so a busy one does not matter.
-    "busybg": ([], ["background"], "background swapped for a busy texture"),
+    "busybg": ([], ["background"], [], "background swapped for a busy texture"),
 }
 
 
@@ -177,13 +180,15 @@ def combine(base: str, added: list[str]) -> str:
 
 
 def variant_label(base_row: dict, name: str) -> dict:
-    add_edits, add_no_edits, note = VARIANTS[name]
+    add_edits, add_no_edits, add_warned, note = VARIANTS[name]
     stem = Path(base_row["photo"]).stem
     edits = combine(base_row["edits_failed"], add_edits)
     no_edits = combine(base_row["no_edits_failed"], add_no_edits)
     return {"photo": f"{stem}__{name}.jpg",
             "edits_verdict": "fail" if edits else "pass", "edits_failed": edits,
             "no_edits_verdict": "fail" if no_edits else "pass", "no_edits_failed": no_edits,
+            "edits_warned": combine(base_row.get("edits_warned", ""), add_warned),
+            "no_edits_warned": combine(base_row.get("no_edits_warned", ""), add_warned),
             "note": f"{note} (from {base_row['photo']})"}
 
 

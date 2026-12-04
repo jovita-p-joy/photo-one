@@ -52,3 +52,18 @@ def test_run_flags_a_rejected_good_photo():
     assert r.good_rejected and r.mismatch and not r.verdict_ok
     ok = ar.Run("p.jpg", "edits", "x", "", "pass", set(), actual_verdict="warn")
     assert ok.verdict_ok and not ok.good_rejected and not ok.mismatch
+
+
+def test_classify_expected_warnings():
+    """sidelit-style label: lighting expected to WARN (part 6b)."""
+    warn = {"lighting": Check("lighting", "warn", 0.56, [0.45, 0.6], "m")}
+    assert ar.classify(set(), warn, {"lighting"}) == {"lighting": "true_warn"}
+    passed = {"lighting": Check("lighting", "pass", 0.8, [0.45, 0.6], "")}
+    assert ar.classify(set(), passed, {"lighting"}) == {"lighting": "missed_warn"}
+    failed = {"lighting": Check("lighting", "fail", 0.4, [0.45, 0.6], "m")}
+    assert ar.classify(set(), failed, {"lighting"}) == {"lighting": "false_fail"}
+    assert ar.classify(set(), {}, {"lighting"}) == {"lighting": "missed_warn"}         # never ran
+    r = ar.Run("p.jpg", "edits", "x", "", "pass", set(), expected_warned={"lighting"}, actual_verdict="warn",
+               actual=passed)
+    r.outcomes = ar.classify(r.expected_failed, r.actual, r.expected_warned)
+    assert r.verdict_ok and r.mismatch                     # right verdict, but the warning was missed
