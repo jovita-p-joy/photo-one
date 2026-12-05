@@ -64,8 +64,10 @@ class Settings(BaseSettings):
 
     # ---- Files ----
     signed_url_ttl_s: int = 300
-    preview_max_px: int = 600
-    preview_jpeg_quality: int = 70
+    # Large enough to judge the photo (zoomable in the browser); still watermarked across the
+    # face, so the size does not make it usable (see DECISIONS.md "Larger, lighter preview").
+    preview_max_px: int = 1000
+    preview_jpeg_quality: int = 75
     watermark_text: str = "PREVIEW · Photo One"
 
     # ---- Public URLs (links inside emails and payment redirects must be absolute) ----

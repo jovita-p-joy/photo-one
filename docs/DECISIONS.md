@@ -744,3 +744,18 @@ the API says `can_override_fail`, and only with a note; it overrides the whole v
 per-check overrides). Refunds always go through a confirm dialog.
 **Why:** Reviewing is repetitive; the keyboard keeps it fast, and the note rules match the API's
 (a rejection note goes into the customer's retake email; an override must say why).
+
+## 2026-12-05 — Larger, lighter preview; head-size guides
+**What:** Watermarked previews are 1000 px on the long side (was 600), JPEG q75 (was 70). The
+watermark is lighter: smaller text (shorter side / 18), about a third of the repeats, opacity
+0.45 / edge 0.4. The grid is anchored on the face: one copy of the text is centred on the eyes,
+so the rows above and below cross the forehead and the mouth/chin (tested: no horizontal band of
+the face area is free of text). The engine report gets `guides` per output (allowed head-top
+band, measured head top, chin), as fractions of the output height, served with `/files`; the
+customer can overlay them on the preview and in a zoomable lightbox.
+**Why:** At 600 px with a dense mark customers could not judge their photo. Size alone is not
+what protects the preview (a 1000 px crop is close to a real digital photo): text across the
+eyes, nose and mouth is, which is why the grid is anchored on the face rather than just spread
+thin. The band comes from each output's own head_height_pct check (exactly what was tested);
+fractions keep the overlay right at any display size. Previews made before this keep the old
+look; old orders have no guides and the toggle is hidden.

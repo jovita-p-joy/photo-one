@@ -23,7 +23,7 @@ from app.routers.auth import normalise_email
 from app.payments import get_provider
 from app.security import set_session_cookie
 from app.services import settings_store
-from app.services.order_flow import is_released
+from app.services.order_flow import is_released, latest_report
 from app.services.orders import FINAL_KINDS, PREVIEW_KIND, latest_attempt, output_photos
 from app.services.payments import CheckoutError, checkout
 from app.storage import get_storage
@@ -78,11 +78,21 @@ class FileOut(BaseModel):
     expires_in_s: int
 
 
+class Guide(BaseModel):
+    """Head-size guide lines for one output, as fractions of its height (0 = top, 1 = bottom).
+    The head top must lie in [top_min, top_max]; top / chin are where they were measured."""
+    top_min: float
+    top_max: float
+    top: float
+    chin: float
+
+
 class FilesOut(BaseModel):
     order_status: str
     paid: bool              # the final files are released (paid, and reviewed if needed)
     previews: list[FileOut]
     finals: list[FileOut]   # empty until then
+    guides: dict[str, Guide] = {}  # output_id -> guides ({} for photos checked before guides existed)
 
 
 def order_out(session: Session, order: Order) -> OrderOut:
@@ -171,8 +181,11 @@ def order_files(order_id: uuid.UUID, response: Response, session: Session = Depe
     paid = is_released(order)
     previews = [_file_out(p, "preview") for p in output_photos(session, order.id, (PREVIEW_KIND,))]
     finals = [_file_out(p, "final") for p in output_photos(session, order.id, FINAL_KINDS)] if paid else []
+    # From the same (latest) upload as the previews.
+    guides = (latest_report(session, order.id) or {}).get("guides") or {}
     response.headers["Cache-Control"] = "no-store"  # URLs expire; never cache the list
-    return FilesOut(order_status=order.status, paid=paid, previews=previews, finals=finals)
+    return FilesOut(order_status=order.status, paid=paid, previews=previews, finals=finals,
+                    guides=guides)
 
 
 

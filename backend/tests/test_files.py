@@ -40,7 +40,18 @@ def test_before_payment_only_previews_are_listed(client, processed_order):
     assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
     assert r.headers["cache-control"] == "private, no-store"
     listed = files["previews"][0]
-    assert Image.open(io.BytesIO(r.content)).size == (listed["width_px"], listed["height_px"]) == (480, 600)
+    assert Image.open(io.BytesIO(r.content)).size == (listed["width_px"], listed["height_px"]) == (800, 1000)
+
+
+def test_files_carry_the_head_size_guides(client, processed_order):
+    # From the engine report of the same upload (fake engine: one "print" output).
+    files = client.get(f"/api/orders/{processed_order['id']}/files").json()
+    assert files["guides"] == {"print": {"top_min": 0.06, "top_max": 0.16, "top": 0.1, "chin": 0.86}}
+
+
+def test_files_without_a_checked_photo_have_no_guides(client, db):
+    order = create_order(client)
+    assert client.get(f"/api/orders/{order['id']}/files").json()["guides"] == {}
 
 
 def test_signed_url_works_without_a_session(client, make_client, processed_order):

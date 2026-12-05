@@ -40,7 +40,8 @@ def fake_compute(mode="final"):
                                             "message_for_user": check["message"]}]
         report = {"status": status, "verdict": level, "document": rule["slug"],
                   "checks": [{**{k: check[k] for k in ("id", "passed", "level", "value", "threshold")},
-                              "message_for_user": check["message"]}], "messages": msgs}
+                              "message_for_user": check["message"]}], "messages": msgs,
+                  "guides": {"print": {"top_min": 0.06, "top_max": 0.16, "top": 0.1, "chin": 0.86}}}
         return EngineOutput(status, level, report, [check], files)
     return compute
 
