@@ -106,6 +106,28 @@ UNCERTAIN_HIGH = 0.9
 # Share of the face area (landmark hull) that must be foreground for face_fully_foreground.
 FACE_FG_MIN_FRAC = 0.99
 
+# ---- Edge-quality score (engine/edge_quality.py): a metric, never a check ------
+# Halo: an edge pixel brighter than max(local person brightness, new background brightness)
+# by more than this (0-1 scale).
+EDGE_Q_HALO_TOL = 0.04
+# "Person brightness nearby" = the brightest solid person pixel within this radius (px).
+# Solid pixels sit at least EDGE_BAND_PX inside the outline, so it must reach past that.
+EDGE_Q_PERSON_RADIUS_PX = 20
+# A light fringe cannot be lighter than pure white, so halos are also counted on this dark
+# probe background (it shows what the white hides).
+EDGE_Q_PROBE_HEX = "#203050"
+# Hair silhouette: the 0.5 outline with gaps up to this radius (px) closed. Inside it, alpha
+# below EDGE_Q_OPAQUE counts as a hole (the old background shows through).
+EDGE_Q_CLOSE_PX = 12
+EDGE_Q_OPAQUE = 0.95
+# "Grey" (old background kept as person): original colour within this RGB distance (0-1
+# scale) of the local background colour, and more than EDGE_Q_GREY_FG_DIST from the local
+# person colour.
+EDGE_Q_GREY_BG_DIST = 0.08
+EDGE_Q_GREY_FG_DIST = 0.15
+# Shoulder zone starts this many eye-to-chin distances below the chin.
+EDGE_Q_SHOULDER_BELOW_CHIN = 0.3
+
 # ---- Top of head (engine/head.py) ------------------------------------------
 # hair_top scans a column band of +/- this share of the face width around the face centre...
 HAIR_BAND_HALF_WIDTH = 0.40
