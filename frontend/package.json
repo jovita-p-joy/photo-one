@@ -11,7 +11,9 @@
     "prebuild": "node tools/fetch-mediapipe.mjs",
     "build": "vite build",
     "preview": "vite preview",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "e2e": "playwright test",
+    "e2e:headed": "playwright test --headed"
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "^1.3.0",
@@ -20,6 +22,7 @@
     "react-dom": "^19.1.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
     "@tailwindcss/vite": "^4.1.14",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",

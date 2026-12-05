@@ -3,3 +3,6 @@ dist
 # Filled by tools/fetch-mediapipe.mjs (copied from node_modules / the backend, or downloaded)
 public/models/
 public/mediapipe/
+e2e/.fixtures/
+test-results/
+playwright-report/
