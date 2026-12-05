@@ -175,13 +175,14 @@ Admin (role `admin` only; everything is in the audit log):
 
 | Endpoint | What |
 |---|---|
-| `GET /api/admin/review-queue` | paid WARN orders waiting for review |
-| `GET /api/admin/orders?status&document&date_from&date_to&limit&offset` | orders list |
+| `GET /api/admin/review-queue` | paid WARN orders waiting for review, and orders with a payment flagged `needs_refund` |
+| `GET /api/admin/orders?status&document&date_from&date_to&needs_refund&limit&offset` | orders list |
 | `GET /api/admin/orders/{id}` | detail: checks, report, debug image, all files, payments, reviews, points, emails |
 | `GET /api/admin/files/{photo_id}` | any stored file (debug overlay, original, unreleased finals) |
 | `POST /api/admin/orders/{id}/approve` `{note}` | release a reviewed order, or override a FAIL that has outputs (note required) |
 | `POST /api/admin/orders/{id}/reject` `{note}` | ask for a retake (email with the checks + note) |
 | `POST /api/admin/orders/{id}/refund` `{note}` | mock refund: files withdrawn, points reversed |
+| `POST /api/admin/payments/{payment_id}/refund` `{note}` | refund an extra payment flagged `needs_refund` (order untouched) |
 | `GET /api/admin/documents` · `GET`/`PUT /api/admin/documents/{slug}` | rules: list, view with versions, edit `{rule, change_note}` |
 | `GET /api/admin/settings` · `PUT /api/admin/settings/{key}` `{value}` | `prices`, `reward_rules`, `review_warn_before_release`, `download_link_days` |
 | `GET /api/admin/audit?target_type&target_id` | who did what, when, before/after |

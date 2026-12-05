@@ -201,11 +201,16 @@ class Payment(Base):
     provider: Mapped[str] = mapped_column(Text, nullable=False)
     provider_payment_id: Mapped[str] = mapped_column(Text, nullable=False)
     amount_aed: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
+    # Points this checkout session used (the order takes the terms of the session that was paid).
+    points_redeemed: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"), default=0)
     status: Mapped[str] = mapped_column(payment_status, nullable=False, server_default="created", default="created")
+    # Money received that could not be applied (order already paid / not payable): refund it.
+    needs_refund: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"), default=False)
     is_test: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"), default=True)
     created_at: Mapped[datetime] = mapped_column(TZ, nullable=False, server_default=NOW)
     updated_at: Mapped[datetime] = mapped_column(TZ, nullable=False, server_default=NOW)
-    __table_args__ = (UniqueConstraint("provider", "provider_payment_id"),)
+    __table_args__ = (UniqueConstraint("provider", "provider_payment_id"),
+                      Index("idx_payments_needs_refund", "order_id", postgresql_where=text("needs_refund")))
 
 
 class WebhookEvent(Base):

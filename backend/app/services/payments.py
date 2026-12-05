@@ -73,7 +73,8 @@ def checkout(session: Session, order: Order, user: User, provider: PaymentProvid
     order.points_redeemed = points_to_use
     order.amount_due_aed = points.amount_due(order.price_aed, points_to_use, rules)
 
-    # 3. A new attempt replaces any earlier unfinished one (its webhook will then be ignored).
+    # 3. A new attempt replaces any earlier unfinished one. (If the customer still completes the
+    #    old one, its webhook pays the order anyway: see process_webhook.)
     for old in session.scalars(select(Payment).where(Payment.order_id == order.id,
                                                      Payment.status.in_(("created", "pending")))):
         old.status = "cancelled"
@@ -84,7 +85,7 @@ def checkout(session: Session, order: Order, user: User, provider: PaymentProvid
         raise CheckoutError(503, {"code": "provider_unavailable", "message": str(e)})
     payment = Payment(id=uuid.uuid4(), order_id=order.id, provider=provider.name,
                       provider_payment_id=cs.session_id, amount_aed=order.amount_due_aed,
-                      status="pending", is_test=provider.is_test)
+                      points_redeemed=points_to_use, status="pending", is_test=provider.is_test)
     session.add(payment)
     order_flow.set_status(order, "pending_payment")
     return CheckoutResult(cs.redirect_url, order.amount_due_aed, points_to_use, payment.id)
@@ -132,23 +133,50 @@ def process_webhook(session: Session, provider: PaymentProvider, headers: Mappin
         reject(400, "unknown payment session")
     order = session.get(Order, payment.order_id, with_for_update=True)
 
-    # The money must be exactly what we asked for: same amount, same currency.
-    if (event.currency.upper() != CURRENCY or event.amount_minor != to_minor(payment.amount_aed)
-            or payment.amount_aed != order.amount_due_aed):
-        reject(400, "amount or currency does not match the order")
+    # The money must be exactly what THIS session asked for: same amount, same currency.
+    if event.currency.upper() != CURRENCY or event.amount_minor != to_minor(payment.amount_aed):
+        reject(400, "amount or currency does not match the payment session")
 
-    # Only these transitions; anything else (late, repeated or out of order) is recorded and ignored.
-    if payment.status != "pending" or order.status != "pending_payment":
-        return finish("ignored")
     if event.type == "payment.completed":
-        payment.status, payment.updated_at = "completed", order_flow.now()
-        earned = points.on_payment(session, order, payment.amount_aed)
-        order_flow.after_payment(session, order)
-        from app.emails import queue_receipt
-        queue_receipt(session, order, payment, earned)
-        return finish("paid")
+        if payment.status in ("completed", "refunded"):
+            return finish("ignored")  # already counted (a second event id for the same payment)
+        payment.updated_at = order_flow.now()
+        if _payable(session, order):
+            _apply_payment(session, order, payment)
+            return finish("paid")
+        # Money arrived that we cannot apply: the order is already paid (e.g. an older session
+        # completed too) or cannot be paid now. Keep the record and flag it for a refund.
+        payment.status, payment.needs_refund = "completed", True
+        return finish("needs_refund")
+
     if event.type == "payment.failed":
+        # Only the live session can fail the order; a replaced session failing changes nothing.
+        if payment.status != "pending" or order.status != "pending_payment":
+            return finish("ignored")
         payment.status, payment.updated_at = "failed", order_flow.now()
         order_flow.set_status(order, "payment_failed")
         return finish("payment_failed")
     return finish("ignored")
+
+
+def _payable(session: Session, order: Order) -> bool:
+    """Can a successful payment be applied to this order now? Unpaid, in a checkout status,
+    and the photo gate still holds (the customer may have uploaded a new photo since)."""
+    return (order.paid_at is None and order.status in order_flow.CHECKOUT_FROM
+            and order_flow.may_pay(session, order))
+
+
+def _apply_payment(session: Session, order: Order, payment: Payment) -> None:
+    """Mark the order paid by `payment`, on THAT session's terms (amount, points), and cancel
+    the order's other open sessions. Works for any session of the order, old or new."""
+    for other in session.scalars(select(Payment).where(Payment.order_id == order.id, Payment.id != payment.id,
+                                                       Payment.status.in_(("created", "pending")))):
+        other.status = "cancelled"
+    payment.status = "completed"
+    order.points_redeemed, order.amount_due_aed = payment.points_redeemed, payment.amount_aed
+    if order.status != "pending_payment":  # e.g. this session completed after a newer one failed
+        order_flow.set_status(order, "pending_payment")
+    earned = points.on_payment(session, order, payment.amount_aed)
+    order_flow.after_payment(session, order)
+    from app.emails import queue_receipt
+    queue_receipt(session, order, payment, earned)

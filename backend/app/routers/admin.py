@@ -1,6 +1,7 @@
 """Admin API (role 'admin' only: every route, via the router-level dependency).
 
-    review queue      paid WARN orders waiting before their files are released
+    review queue      paid WARN orders waiting before their files are released, and orders
+                      with a payment flagged "needs refund" (money we could not apply)
     orders            list with filters, detail (checks, debug image, outputs), approve /
                       reject (retake email) / mock refund (reverses points)
     documents         rules: list, view with versions, edit (validated, new version, cache refreshed)
@@ -16,7 +17,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.database import get_session
@@ -52,6 +53,7 @@ class OrderRow(BaseModel):
     created_at: datetime
     paid_at: datetime | None
     released_at: datetime | None
+    needs_refund: bool   # a payment of this order was received but not applied: refund it
 
 
 class OrderList(BaseModel):
@@ -59,20 +61,25 @@ class OrderList(BaseModel):
     items: list[OrderRow]
 
 
+# True for an order with a payment waiting for a refund (see services/payments.process_webhook).
+NEEDS_REFUND = exists().where(Payment.order_id == Order.id, Payment.needs_refund.is_(True))
+
+
 def _rows(session: Session, query) -> list[OrderRow]:
     out = []
-    for order, doc, user in session.execute(query):
+    for order, doc, user, needs_refund in session.execute(query):
         out.append(OrderRow(id=order.id, status=order.status, verdict=order.verdict, document_slug=doc.slug,
                             document_name=doc.name, customer_email=user.email,
                             customer_is_guest=user.is_guest, price_aed=order.price_aed,
                             amount_due_aed=order.amount_due_aed, points_redeemed=order.points_redeemed,
                             created_at=order.created_at, paid_at=order.paid_at,
-                            released_at=order.released_at))
+                            released_at=order.released_at, needs_refund=needs_refund))
     return out
 
 
 def _base_query():
-    return (select(Order, DocumentRule, User).join(DocumentRule, DocumentRule.id == Order.document_rule_id)
+    return (select(Order, DocumentRule, User, NEEDS_REFUND.label("needs_refund"))
+            .join(DocumentRule, DocumentRule.id == Order.document_rule_id)
             .join(User, User.id == Order.user_id))
 
 
@@ -80,14 +87,16 @@ def _base_query():
 
 @router.get("/review-queue", response_model=OrderList)
 def review_queue(session: Session = Depends(get_session)) -> OrderList:
-    """Paid orders with a WARN verdict, oldest payment first (first come, first served)."""
-    items = _rows(session, _base_query().where(Order.status == "needs_review").order_by(Order.paid_at))
+    """Orders waiting for an admin: paid WARN photos to review, and payments to refund
+    (needs_refund). Oldest first (first come, first served)."""
+    items = _rows(session, _base_query().where(or_(Order.status == "needs_review", NEEDS_REFUND))
+                  .order_by(Order.paid_at.nulls_last(), Order.created_at))
     return OrderList(total=len(items), items=items)
 
 
 @router.get("/orders", response_model=OrderList)
 def list_orders(status: str | None = None, document: str | None = None,
-                date_from: date | None = None, date_to: date | None = None,
+                date_from: date | None = None, date_to: date | None = None, needs_refund: bool | None = None,
                 limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
                 session: Session = Depends(get_session)) -> OrderList:
     """Newest first. date_from / date_to are inclusive days (UTC) on the creation date."""
@@ -96,6 +105,8 @@ def list_orders(status: str | None = None, document: str | None = None,
         q = q.where(Order.status == status)
     if document:
         q = q.where(DocumentRule.slug == document)
+    if needs_refund is not None:
+        q = q.where(NEEDS_REFUND if needs_refund else ~NEEDS_REFUND)
     if date_from:
         q = q.where(Order.created_at >= datetime.combine(date_from, time.min, timezone.utc))
     if date_to:
@@ -139,7 +150,10 @@ def order_detail(order_id: uuid.UUID, session: Session = Depends(get_session)) -
                           document_name=doc.name, customer_email=user.email, customer_is_guest=user.is_guest,
                           price_aed=order.price_aed, amount_due_aed=order.amount_due_aed,
                           points_redeemed=order.points_redeemed, created_at=order.created_at,
-                          paid_at=order.paid_at, released_at=order.released_at).model_dump(mode="json"),
+                          paid_at=order.paid_at, released_at=order.released_at,
+                          needs_refund=session.scalar(select(exists().where(
+                              Payment.order_id == order.id, Payment.needs_refund.is_(True))))
+                          ).model_dump(mode="json"),
         "subject": order.subject, "declarations": order.declarations, "rule_version": order.rule_version,
         "attempt": attempt,
         "approved": {"by": original.approved_by, "at": original.approved_at}
@@ -153,7 +167,8 @@ def order_detail(order_id: uuid.UUID, session: Session = Depends(get_session)) -
         "files": [_file(p) for p in files],
         "debug_image": next((_file(p)["url"] for p in files if p.kind == "debug"), None),
         "payments": [{"id": p.id, "provider": p.provider, "provider_payment_id": p.provider_payment_id,
-                      "amount_aed": str(p.amount_aed), "status": p.status, "is_test": p.is_test,
+                      "amount_aed": str(p.amount_aed), "points_redeemed": p.points_redeemed,
+                      "status": p.status, "needs_refund": p.needs_refund, "is_test": p.is_test,
                       "created_at": p.created_at} for p in session.scalars(
                           select(Payment).where(Payment.order_id == order.id).order_by(Payment.created_at))],
         "reviews": [{"decision": r.decision, "note": r.note, "admin_id": r.admin_id, "created_at": r.created_at}
@@ -259,7 +274,9 @@ def refund(order_id: uuid.UUID, body: NoteIn, session: Session = Depends(get_ses
            admin: User = Depends(require_admin)) -> dict:
     """Refund the payment (mock: no money moves), withdraw the files, reverse the points."""
     order = _load(session, order_id, lock=True)
-    payment = session.scalar(select(Payment).where(Payment.order_id == order.id, Payment.status == "completed")
+    # The payment that paid the order (an extra one flagged needs_refund is refunded on its own).
+    payment = session.scalar(select(Payment).where(Payment.order_id == order.id, Payment.status == "completed",
+                                                   Payment.needs_refund.is_(False))
                              .with_for_update())
     if payment is None or order.status not in ("paid", "needs_review", "reupload_requested"):
         raise HTTPException(409, "Only a paid order can be refunded.")
@@ -278,6 +295,31 @@ def refund(order_id: uuid.UUID, body: NoteIn, session: Session = Depends(get_ses
           order_snapshot(order) | {"payment": "refunded"}, body.note.strip() or None)
     session.commit()
     return {"result": "refunded", "status": order.status}
+
+
+@router.post("/payments/{payment_id}/refund")
+def refund_extra_payment(payment_id: uuid.UUID, body: NoteIn, session: Session = Depends(get_session),
+                         admin: User = Depends(require_admin)) -> dict:
+    """Refund a payment flagged needs_refund (received, never applied to the order). The order
+    itself, its files and its points are not touched."""
+    payment = session.get(Payment, payment_id, with_for_update=True)
+    if payment is None:
+        raise HTTPException(404, "Payment not found.")
+    if not (payment.needs_refund and payment.status == "completed"):
+        raise HTTPException(409, "This payment is not waiting for a refund.")
+    try:
+        get_provider(payment.provider).refund(payment)
+    except WebhookError:
+        raise HTTPException(409, f"Payment was made with {payment.provider!r}, which is not the active provider.")
+    except NotImplementedError as e:
+        raise HTTPException(503, str(e))
+    before = {"status": payment.status, "needs_refund": True, "amount_aed": str(payment.amount_aed)}
+    payment.status, payment.needs_refund, payment.updated_at = "refunded", False, order_flow.now()
+    audit(session, admin, "payment.refund", "payment", payment.id, before,
+          {"status": "refunded", "needs_refund": False, "order_id": str(payment.order_id)},
+          body.note.strip() or None)
+    session.commit()
+    return {"result": "refunded", "payment_id": payment.id}
 
 
 # ------------------------------------------------------------------ documents (rules)

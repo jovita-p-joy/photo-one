@@ -172,12 +172,15 @@ CREATE TABLE payments (
   provider             TEXT           NOT NULL,          -- 'mock' | 'ziina'
   provider_payment_id  TEXT           NOT NULL,
   amount_aed           NUMERIC(10,2)  NOT NULL,
+  points_redeemed      INT            NOT NULL DEFAULT 0,      -- points this checkout session used
   status               payment_status NOT NULL DEFAULT 'created',
+  needs_refund         BOOLEAN        NOT NULL DEFAULT FALSE,  -- received but not applied: refund it
   is_test              BOOLEAN        NOT NULL DEFAULT TRUE,
   created_at           TIMESTAMPTZ    NOT NULL DEFAULT now(),
   updated_at           TIMESTAMPTZ    NOT NULL DEFAULT now(),
   UNIQUE (provider, provider_payment_id)
 );
+CREATE INDEX idx_payments_needs_refund ON payments(order_id) WHERE needs_refund;
 
 -- Idempotency: a webhook delivered twice is stored once and processed once.
 CREATE TABLE webhook_events (

@@ -577,7 +577,8 @@ ON CONFLICT DO NOTHING (a duplicate returns 200 `duplicate` and does nothing); l
 and order; require the amount (in fils) and currency to equal the payment and the order's
 `amount_due_aed` (else 400, event kept unprocessed); apply only `pending_payment -> paid /
 needs_review / payment_failed` on a pending payment, and record and ignore anything else. A new
-checkout cancels the order's earlier pending payment, so a late webhook for it is ignored.
+checkout cancels the order's earlier pending payment. (Changed the next day: a late success for
+an older session is no longer ignored, see "Any session of an unpaid order can pay it".)
 **Why:** Rule 3: the order becomes paid only through a verified webhook. The mock exercises
 exactly that code, so switching to Ziina means writing one class. In-process rather than an
 HTTP call to ourselves, because a single `uvicorn --reload` worker would wait for its own
@@ -623,12 +624,31 @@ templates. Long-lived links point to a page, not a file, so file URLs stay short
 (rule 4). Guest orders are linked only after the email is proven, because anyone can type
 any email.
 
+## 2026-12-05 — Any session of an unpaid order can pay it; extra payments are flagged for refund (part 10)
+**What:** A successful webhook for ANY checkout session of an order (the newest or an older
+one the customer still had open), with exactly that session's amount and currency, pays the
+order if it is unpaid, in a checkout status (`ready_for_payment`, `payment_failed`,
+`pending_payment`) and still passes the photo gate. The order takes that session's terms
+(`amount_due_aed`, `points_redeemed`, now stored per payment), and every other open session
+is cancelled. If the order is already paid, or cannot be paid now (e.g. a new photo failed
+the checks), the payment is recorded as completed with `needs_refund = true`. The order then
+shows in the admin queue (`GET /api/admin/review-queue`, field `needs_refund`) until an
+admin refunds that payment (`POST /api/admin/payments/{id}/refund`, audited), which leaves
+the order, its files and its points alone. A failure of a replaced session changes nothing.
+Extra payments never earn points.
+**Why:** Ignoring a successful payment because a newer page was opened means the customer
+paid and got nothing. Taking the money twice silently is worse. Applying the first success
+and flagging any further one keeps both visible: the customer gets the photo, and a person
+returns the duplicate. Old-session terms may use points the customer has spent since; the
+balance can then go negative, as after a refund.
+
 ## 2026-12-05 — Schema changes for parts 10–12
 **What:** Migration `0002`: `users.email_verified_at`; `orders.verdict`, `orders.released_at`;
 `photos.approved_by/approved_at`; enum values `order_status.refunded`, `photo_kind.debug` (the
 check overlay the worker now saves for admins); `jobs.order_id` nullable + `jobs.payload`;
 `email_log.user_id/subject/error/sent_at`; new `audit_log` (admin, action, target, before,
-after, note); `document_rules.price_aed` dropped (all values were 0).
+after, note); `document_rules.price_aed` dropped (all values were 0). Migration `0003`:
+`payments.points_redeemed` and `payments.needs_refund` (+ a partial index on the flagged ones).
 **Why:** The checkout gate and the admin list need the verdict on the order; release is a
 separate fact from payment; emails like verification belong to no order; every admin action
 must be traceable.

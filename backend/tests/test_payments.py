@@ -146,13 +146,130 @@ def test_invalid_transitions_are_ignored(client, db):
     assert status(order["id"]) == "paid"
 
 
-def test_webhook_of_a_replaced_checkout_is_ignored(client, db):
+# ---- several checkout sessions for one order ----
+
+def payment_by_session(sid) -> Payment:
+    with SessionLocal() as s:
+        return s.scalar(select(Payment).where(Payment.provider_payment_id == sid))
+
+
+def test_older_session_pays_an_unpaid_order(client, db):
     order = order_with_photo(client)
     old = session_of(checkout(client, order["id"])["redirect_url"])
     new = session_of(checkout(client, order["id"])["redirect_url"])  # customer clicked "pay" again
-    assert webhook(client, old).json() == {"result": "ignored"}
+    assert webhook(client, old).json() == {"result": "paid"}
+    assert status(order["id"]) == "paid"
+    assert payment_by_session(old).status == "completed"
+    assert payment_by_session(new).status == "cancelled"  # the other open session is closed
+
+
+def test_newest_session_pays_and_cancels_the_older_one(client, db):
+    order = order_with_photo(client)
+    first = session_of(checkout(client, order["id"])["redirect_url"])
+    second = session_of(checkout(client, order["id"])["redirect_url"])
+    third = session_of(checkout(client, order["id"])["redirect_url"])
+    assert webhook(client, second).json() == {"result": "paid"}
+    assert [payment_by_session(s).status for s in (first, second, third)] == ["cancelled", "completed", "cancelled"]
+
+
+def test_older_session_after_newer_one_failed(client, db):
+    order = order_with_photo(client)
+    old = session_of(checkout(client, order["id"])["redirect_url"])
+    new = session_of(checkout(client, order["id"])["redirect_url"])
+    assert webhook(client, new, outcome="failed").json() == {"result": "payment_failed"}
+    assert webhook(client, old).json() == {"result": "paid"}
+    assert status(order["id"]) == "paid"
+
+
+def test_replaced_session_failing_changes_nothing(client, db):
+    order = order_with_photo(client)
+    old = session_of(checkout(client, order["id"])["redirect_url"])
+    checkout(client, order["id"])
+    assert webhook(client, old, outcome="failed").json() == {"result": "ignored"}
     assert status(order["id"]) == "pending_payment"
+
+
+def test_older_session_wrong_amount_is_rejected(client, db):
+    order = order_with_photo(client)
+    old = session_of(checkout(client, order["id"])["redirect_url"])
+    checkout(client, order["id"])
+    assert webhook(client, old, amount_minor=1).status_code == 400
+    assert status(order["id"]) == "pending_payment"
+
+
+def test_older_session_terms_win(client, db):
+    """Old session: no points (35.00). New session: 100 points (25.00). The old one is paid:
+    the order takes ITS terms, no points are deducted, points are earned on 35.00."""
+    register(client, "terms@example.com")
+    uid = client.get("/api/auth/me").json()["id"]
+    with SessionLocal() as s:
+        s.add(RewardLedger(user_id=uid, delta=100, reason="admin_adjustment"))
+        s.commit()
+    order = order_with_photo(client, email=None)
+    old = session_of(checkout(client, order["id"])["redirect_url"])
+    assert checkout(client, order["id"], points=100)["amount_due_aed"] == "25.00"
+    assert webhook(client, old).json() == {"result": "paid"}
+    o = client.get(f"/api/orders/{order['id']}").json()
+    assert (o["amount_due_aed"], o["points_redeemed"]) == ("35.00", 0)
+    assert client.get("/api/me/points").json()["balance"] == 100 + 35
+
+
+def test_second_payment_for_a_paid_order_is_flagged_for_refund(client, admin, db):
+    order = order_with_photo(client)
+    old = session_of(checkout(client, order["id"])["redirect_url"])
+    new = session_of(checkout(client, order["id"])["redirect_url"])
     assert webhook(client, new).json() == {"result": "paid"}
+    # the customer ALSO completes the old page: the money is recorded, not lost or ignored
+    assert webhook(client, old).json() == {"result": "needs_refund"}
+    extra = payment_by_session(old)
+    assert (extra.status, extra.needs_refund) == ("completed", True)
+    assert status(order["id"]) == "paid"
+    assert count(RewardLedger) == 0  # guest; and an extra payment never earns points
+
+    queue = admin.get("/api/admin/review-queue").json()
+    assert [(i["id"], i["needs_refund"], i["status"]) for i in queue["items"]] == [(order["id"], True, "paid")]
+    assert admin.get("/api/admin/orders", params={"needs_refund": True}).json()["total"] == 1
+    detail = admin.get(f"/api/admin/orders/{order['id']}").json()
+    assert detail["order"]["needs_refund"] is True
+    flagged = [p for p in detail["payments"] if p["needs_refund"]]
+    assert [p["provider_payment_id"] for p in flagged] == [old]
+
+    r = admin.post(f"/api/admin/payments/{flagged[0]['id']}/refund", json={"note": "paid twice"})
+    assert r.status_code == 200, r.text
+    assert payment_by_session(old).status == "refunded" and payment_by_session(old).needs_refund is False
+    assert status(order["id"]) == "paid"  # the order itself is untouched
+    assert client.get(f"/api/orders/{order['id']}/files").json()["paid"] is True
+    assert admin.get("/api/admin/review-queue").json()["total"] == 0
+    assert admin.post(f"/api/admin/payments/{flagged[0]['id']}/refund", json={}).status_code == 409
+    audit = admin.get("/api/admin/audit", params={"target_type": "payment"}).json()
+    assert audit[0]["action"] == "payment.refund" and audit[0]["note"] == "paid twice"
+
+
+def test_order_refund_refunds_the_applied_payment_not_the_extra(client, admin, db):
+    order = order_with_photo(client)
+    old = session_of(checkout(client, order["id"])["redirect_url"])
+    new = session_of(checkout(client, order["id"])["redirect_url"])
+    webhook(client, new)
+    webhook(client, old)
+    assert admin.post(f"/api/admin/orders/{order['id']}/refund", json={}).status_code == 200
+    assert payment_by_session(new).status == "refunded"
+    assert (payment_by_session(old).status, payment_by_session(old).needs_refund) == ("completed", True)
+
+
+def test_payment_for_an_order_that_cannot_be_paid_now_is_flagged(client, db):
+    """Session A is left open in another tab; session B fails; the customer uploads a new photo
+    that FAILS the checks; then tab A completes. The fail gate still holds: the money is
+    flagged for refund, not applied."""
+    order = order_with_photo(client)
+    tab_a = session_of(checkout(client, order["id"])["redirect_url"])
+    tab_b = session_of(checkout(client, order["id"])["redirect_url"])
+    assert webhook(client, tab_b, outcome="failed").json() == {"result": "payment_failed"}
+    upload(client, order["id"], jpeg_bytes())
+    process(fake_compute("preview"))
+    assert status(order["id"]) == "reupload_requested"
+    assert webhook(client, tab_a).json() == {"result": "needs_refund"}
+    assert status(order["id"]) == "reupload_requested"
+    assert payment_by_session(tab_a).needs_refund is True
 
 
 def test_unknown_provider_webhook(client, db):
