@@ -66,7 +66,7 @@ export function OrderPage() {
         setOrder(o);
         seen = true;
         setLost(false);
-        if (o.released || o.status === 'ready_for_payment' || o.status === 'reupload_requested') {
+        if (o.latest_photo_id) {
           setFiles(await api<Files>(`/api/orders/${orderId}/files`, {signal: ctrl.signal}));
         }
         if (!MOVING.includes(o.status) || o.released) return;

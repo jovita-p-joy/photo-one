@@ -104,7 +104,7 @@ function Verdict({data}: {data: Data}) {
   const messages = report?.messages ?? [];
   const problems = messages.filter((m) => m.level === 'fail');
   const warnings = messages.filter((m) => m.level === 'warn');
-  const passedCount = report?.checks.filter((c) => c.passed).length ?? 0;
+  const passedCount = report?.checks.filter((c) => c.level === 'pass').length ?? 0; // warn counts as "notes", not passed
 
   return (
     <div className="grid gap-5 md:grid-cols-[minmax(0,1fr)_minmax(0,360px)] md:items-start">

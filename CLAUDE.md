@@ -7,7 +7,7 @@ Plus an admin panel. Full client spec: `docs/requirements.pdf`.
 Likely client base: UAE (AED pricing, many Indian/Filipino expats, hijab-wearing customers).
 
 ## Tech stack
-- Frontend: Next.js (App Router) + TypeScript + Tailwind. Customer site and `/admin` in one app.
+- Frontend: Vite + React + TypeScript + Tailwind, one HTML page per step (no router). Customer site and `/admin` in one app.
 - Live camera guidance: MediaPipe Face Landmarker running IN THE BROWSER (WASM).
 - Backend: FastAPI (Python 3.11+), SQLAlchemy + Alembic, PostgreSQL.
 - Image engine: OpenCV, MediaPipe, rembg/BiRefNet for background removal, Pillow.
@@ -15,7 +15,7 @@ Likely client base: UAE (AED pricing, many Indian/Filipino expats, hijab-wearing
 - Payments: Ziina (test mode). Email: Brevo transactional API.
 
 ## Folder layout
-- `frontend/` — Next.js app
+- `frontend/` — Vite multi-page React app (`e2e/` = Playwright tests)
 - `backend/app/` — FastAPI (routers/, models/, services/)
 - `backend/engine/` — pure image engine, NO web code; importable and testable alone
 - `backend/engine/rules/` — seed country rule JSON files
@@ -48,5 +48,7 @@ Likely client base: UAE (AED pricing, many Indian/Filipino expats, hijab-wearing
 ## Commands
 - Backend: `cd backend && uvicorn app.main:app --reload`
 - Tests: `cd backend && pytest`
-- Frontend: `cd frontend && npm run dev`
+- Frontend: `cd frontend && npm run dev` (phone: `npm run dev:phone`)
+- Worker: `cd backend && python -m app.worker`
+- E2E: `cd frontend && npm run e2e` (API + worker running)
 - Eval: `python eval/run_eval.py`

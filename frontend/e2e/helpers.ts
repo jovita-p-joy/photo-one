@@ -11,6 +11,23 @@ export async function startOrder(page: Page, country: RegExp, doc: RegExp | null
 }
 
 /**
+ * After "Use this photo": wait for the check page. If the API refuses the upload because of its
+ * rate limit (10 uploads per 10 minutes per IP), stop at once with a clear reason instead of
+ * waiting for the timeout.
+ */
+export async function waitForCheckPage(page: Page) {
+  // The watcher never rejects (it would be an unhandled error once the page closes).
+  const limited = page
+    .getByText('Too many requests')
+    .waitFor({timeout: 150_000})
+    .then(() => 'limited' as const, () => 'gone' as const);
+  const arrived = page.waitForURL(/\/check\.html/, {timeout: 150_000}).then(() => 'ok' as const);
+  if ((await Promise.race([arrived, limited])) === 'limited') {
+    throw new Error('The API refused the upload: too many uploads from this computer in 10 minutes (rate limit). Wait 10 minutes or restart the API, then run again.');
+  }
+}
+
+/**
  * Admin approval through the API, the way a reviewer's click would do it.
  * The session cookie is Secure; over plain http://localhost a non-browser client won't send it
  * back by itself, so it is copied into the header by hand.

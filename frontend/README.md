@@ -7,10 +7,52 @@ Rebuilt from the "naiade" scroll template for Photo One.
     npm run dev        # open the printed localhost link
     npm run build      # production build in dist/
 
-Or just open `dist/` with any static server (e.g. `npx serve dist`).
+`npm run preview` serves the built `dist/` with the same `/api` proxy and pretty URLs (a plain
+static server does neither; production uses the nginx rules in `docs/DECISIONS.md`).
 
-Pages: `index.html` (homepage), `start.html` (step 1: country & document),
-`camera.html` (step 2: guided camera / upload).
+Pages (each its own HTML file and React root):
+
+| URL | What |
+|---|---|
+| `/` | homepage |
+| `/start.html` | step 1: country, document, who, declarations, guest email → creates the order |
+| `/camera.html?…&order=` | step 2: guided camera / upload → uploads with progress, waits for the check |
+| `/check.html?order=` | step 3: verdict, watermarked previews, warnings / what to fix, retake or pay |
+| `/pay.html?order=` | step 4: price, reward points (accounts), → payment page (mock in test mode) |
+| `/orders/{id}` | order status in plain words, download buttons when ready (the emails link here) |
+| `/verify-email?token=` | confirms the email (link in the welcome email) |
+| `/login`, `/register`, `/account` | accounts: order history, points balance, log out |
+
+Code: `src/api/` (client, upload, polling, messages, types), `src/flow/` (order id, links),
+`src/ui/kit.tsx` (shared panels, buttons, error note), one folder per page.
+
+## The whole flow (part 14)
+Three windows (PowerShell), all from the project folder:
+
+    # 1. API
+    cd backend; .\.venv\Scripts\Activate.ps1; uvicorn app.main:app --reload
+    # 2. Worker (checks photos, sends emails) — wait for "models loaded"
+    cd backend; .\.venv\Scripts\Activate.ps1; python -m app.worker
+    # 3. Website
+    cd frontend; npm run dev            # laptop: http://localhost:5173/start.html
+    cd frontend; npm run dev:phone      # phone:  https://<laptop Wi-Fi IP>:5173/start.html
+
+With `PAYMENT_PROVIDER=mock` (the default) "Pay" opens a test page with Pay / Fail buttons.
+With `EMAIL_PROVIDER=dev` emails are files in `backend\storage\emails\` (open the .html; the
+verify-email and order links in them use `FRONTEND_ORIGIN`). A WARN photo waits for an admin after
+payment: approve it in the admin API (`POST /api/admin/orders/{id}/approve`).
+
+## End-to-end tests
+API and worker running as above (the tests start Vite themselves), then:
+
+    cd frontend
+    npx playwright install chromium     # once
+    npm run e2e                         # or: npm run e2e:headed  to watch
+
+They need the real face photo `backend\tests\fixtures\face_front.jpg` (not in git; or set
+`E2E_PHOTO`). The first run turns it into a fake webcam video (`e2e/.fixtures/`, gitignored) and
+creates a test admin `e2e-admin@example.com` in the dev database with a random password.
+The API allows 10 uploads per 10 minutes per computer; after many runs, wait or restart the API.
 
 ## Camera page (step 2)
 Start the API too (`cd backend && uvicorn app.main:app --reload`) to use its rules; without it
@@ -28,8 +70,8 @@ the page uses a built-in copy and shows "Using built-in rules (server offline)".
 and the face model into `public/mediapipe/` and `public/models/` (gitignored).
 
 ### Decisions (camera)
-- **API through the Vite proxy** (`/api` → http://localhost:8000): same origin, so no CORS change,
-  no mixed content on HTTPS, and it works from a phone (where "localhost" is the phone).
+- **API through the Vite proxy** (`/api` and `/mock-pay` → http://localhost:8000): same origin, so
+  no CORS change, no mixed content on HTTPS, and it works from a phone (where "localhost" is the phone).
 - **Model and WASM served by us**, not a CDN: the same `face_landmarker.task` as the backend.
 - **Head size = 2 × eye-to-chin**, the server's own estimate (`CROWN_K = 1.0`). The oval is the head
   at the middle of the document's `head.height_pct`, inside a crop that fills 78 % of the frame,
@@ -44,7 +86,8 @@ and the face model into `public/mediapipe/` and `public/models/` (gitignored).
 - **HEIC**: accepted; when the browser can't preview it (Chrome on Windows) we show a file card.
   The server reads HEIC (pillow_heif), so no 2–3 MB decoder in the page.
 - **Live limits a little stricter than the server's**, so a green photo also passes the server.
-- **No upload yet**: "Use this photo" keeps the image in memory (part 14 sends it to `POST /api/photos`).
+- **Upload**: "Use this photo" sends it to `POST /api/photos` (XHR, for the progress bar) and polls
+  `GET /api/photos/{id}` until checked; a wrong type / too big file is refused as soon as it's picked.
 
 ## Where to change things
 - All text, steps, countries, price (placeholder AED 35): `src/content.ts`

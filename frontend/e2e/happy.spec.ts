@@ -6,10 +6,10 @@
  */
 import {statSync} from 'node:fs';
 import {expect, test} from '@playwright/test';
-import {approveAsAdmin, startOrder} from './helpers';
+import {approveAsAdmin, startOrder, waitForCheckPage} from './helpers';
 
 test('start → camera → check → pay → download', async ({page, request}) => {
-  await startOrder(page, /India/, null); // one document: the Indian passport
+  await startOrder(page, /^IN India/, null); // one document: the Indian passport
 
   // Camera: the live guide takes the photo by itself when the face is right; otherwise the shutter.
   await page.getByRole('button', {name: 'Start camera'}).click();
@@ -23,7 +23,7 @@ test('start → camera → check → pay → download', async ({page, request}) 
   await page.getByRole('button', {name: 'Use this photo'}).click();
 
   // Check page: accepted, with the watermarked preview(s).
-  await expect(page).toHaveURL(/\/check\.html/, {timeout: 150_000});
+  await waitForCheckPage(page);
   await expect(page.getByText(/Accepted, with notes|Passed all checks/)).toBeVisible();
   await expect(page.getByRole('img', {name: /Preview/}).first()).toBeVisible();
   const orderId = new URL(page.url()).searchParams.get('order')!;

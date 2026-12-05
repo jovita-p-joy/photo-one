@@ -652,3 +652,63 @@ after, note); `document_rules.price_aed` dropped (all values were 0). Migration 
 **Why:** The checkout gate and the admin list need the verdict on the order; release is a
 separate fact from payment; emails like verification belong to no order; every admin action
 must be traceable.
+
+
+## 2026-12-05 — One origin for the website and the API (part 14)
+**What:** The browser only ever calls `/api/...` and `/mock-pay/...` on the website's own address.
+In development the Vite server proxies both to FastAPI (`server.proxy`, and `preview.proxy` for
+`vite preview` of the built site), adding `X-Forwarded-For`. In production the same: one domain,
+the web server sends `/api` and `/mock-pay` to FastAPI and serves `dist/` for the rest:
+
+```nginx
+location /api/      { proxy_pass http://127.0.0.1:8000; proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for; client_max_body_size 16m; }
+location /mock-pay/ { proxy_pass http://127.0.0.1:8000; }   # test mode only
+location ~ ^/orders/[^/]+/?$ { try_files /orders.html =404; }
+location = /verify-email     { try_files /verify-email.html =404; }
+location ~ ^/(login|register|account|start|camera|check|pay)/?$ { try_files /$1.html =404; }
+```
+(uvicorn must then run with `--proxy-headers --forwarded-allow-ips=<proxy ip>` so rate limits
+see the customer's address.)
+**Why:** The session cookie is httpOnly and same-origin, so no CORS-with-credentials, no
+third-party-cookie blocking (Safari), no mixed content (https page → http API), and it works
+unchanged from a phone on the Wi-Fi, where "localhost" would be the phone itself.
+
+## 2026-12-05 — Mock checkout links are relative
+**What:** The mock provider returns `redirect_url = /mock-pay/{session}` and its "Back to your
+order" link is `/orders/{id}`, both relative (not built from `PUBLIC_API_URL`/`FRONTEND_ORIGIN`).
+**Why:** The mock page is reached through the website's own origin, so relative links work from
+the laptop (`http://localhost:5173`) and the phone (`https://192.168.x.x:5173`) without changing
+`.env`. Ziina returns its own absolute hosted-checkout URL, so nothing changes for it.
+
+## 2026-12-05 — Pages, pretty URLs and the order id between pages
+**What:** Each step is its own HTML page with its own React root (as before): `start`, `camera`,
+`check`, `pay`, `orders`, `verify-email`, `login`, `register`, `account`. A tiny Vite plugin
+rewrites `/orders/{id}` → `orders.html` and `/verify-email`, `/login`, `/register`, `/account`
+→ their files, in `vite` and `vite preview`; production uses the nginx rules above. `base` is
+now `/` (absolute asset URLs) so a page at `/orders/abc` finds `/assets/...`. The order id
+travels like the selection: `?order=` in the URL first, `sessionStorage` second.
+**Why:** The emails link to `/orders/{id}` and `/verify-email?token=` exactly; a router library
+would be a new dependency for nine pages that do not share state. URL-first keeps reloads and
+shared links working.
+
+## 2026-12-05 — Upload with XMLHttpRequest, checks before sending, polling that survives drops
+**What:** `uploadPhoto` uses XHR (`upload.onprogress` drives the progress bar). Before sending, the
+browser checks size (15 MB, same as the API), emptiness and the first bytes (JPEG / PNG / HEIC).
+Polling `GET /api/photos/{id}` backs off from 0.8 s to 3 s, keeps going when the network drops
+("Connection lost — still trying…"), and gives up after 4 minutes. Every error the customer
+can see is in `src/api/messages.ts`; the API's own messages are shown as they are.
+**Why:** fetch has no upload progress. A 10 MB HEIC on mobile data takes long enough that a
+silent spinner looks broken. Pre-checks give the answer immediately instead of after a long
+upload. Phones lose the connection for a few seconds all the time; that must not end the wait.
+
+## 2026-12-05 — End-to-end tests with Playwright and a fake camera
+**What:** `@playwright/test` (dev dependency, Chromium only). `e2e/make_fixtures.py` turns the test
+photo into a Y4M video that Chromium plays as the webcam
+(`--use-file-for-fake-video-capture`). Two tests: happy path (camera → check → mock pay →
+download; the WARN photo is approved through the admin API by a test admin that
+`e2e/ensure_admin.py` creates with a random password per run) and a failing photo (US passport:
+cream wall) that ends on the retake screen with the reasons shown. They run against the real
+API and worker.
+**Why:** The brief asks for real-browser tests of the whole flow; only Chromium can fake a
+webcam from a file. Approving through the API keeps the test honest (the release rule is not
+switched off for tests). The face photo stays out of git, like the other fixtures.

@@ -23,7 +23,7 @@ type Phase = 'intro' | 'live' | 'review' | 'checking';
 type Send =
   | {stage: 'uploading'; progress: number}
   | {stage: 'checking'; connectionLost: boolean}
-  | {stage: 'error'; message: string};
+  | {stage: 'error'; message: string; retry: boolean}; // retry: false when the file itself is the problem
 
 const selection = readSelection();
 const orderId = readOrderId();
@@ -124,7 +124,12 @@ export function CameraPage() {
     stop();
     setSend(null);
     setPhoto(await photoFromFile(file));
-    setPhase('review');
+    // Wrong type / too big / empty: say so straight away, not after "Use this photo".
+    const problem = await precheck(file);
+    if (problem) {
+      setSend({stage: 'error', message: problem, retry: false});
+      setPhase('checking');
+    } else setPhase('review');
   }
 
   // "Use this photo": upload (with progress), then poll until the worker has checked it.
@@ -132,7 +137,7 @@ export function CameraPage() {
     if (!photo || !orderId) return;
     setPhase('checking');
     const problem = await precheck(photo.blob);
-    if (problem) return setSend({stage: 'error', message: problem});
+    if (problem) return setSend({stage: 'error', message: problem, retry: false});
     const ctrl = new AbortController();
     sendAbort.current = ctrl;
     setSend({stage: 'uploading', progress: 0});
@@ -140,11 +145,11 @@ export function CameraPage() {
       const up = await uploadPhoto(orderId, photo.blob, photo.name, (f) => setSend({stage: 'uploading', progress: f}), ctrl.signal);
       setSend({stage: 'checking', connectionLost: false});
       const result = await pollPhoto(up.photo_id, (n) => setSend({stage: 'checking', connectionLost: n.connectionLost}), ctrl.signal);
-      if (result.job?.status === 'failed') return setSend({stage: 'error', message: result.job.error ?? 'We could not check this photo. Please try again.'});
+      if (result.job?.status === 'failed') return setSend({stage: 'error', message: result.job.error ?? 'We could not check this photo. Please try again.', retry: true});
       location.href = `/check.html?order=${orderId}&photo=${up.photo_id}`;
     } catch (e) {
       if ((e as Error).name === 'AbortError') return;
-      setSend({stage: 'error', message: errorText(e)});
+      setSend({stage: 'error', message: errorText(e), retry: true});
     }
   }
   useEffect(() => () => sendAbort.current?.abort(), []);
@@ -435,7 +440,9 @@ function PhotoView({photo, dim}: {photo: Photo; dim: boolean}) {
         <div>
           <p className="display text-[30px]">{photo.name}</p>
           <p className="mt-2 text-[14px] text-bone/70">
-            {(photo.blob.size / 1e6).toFixed(1)} MB · HEIC photo — preview isn't available in this browser; we'll check it on our server.
+            {isHeicName(photo.name)
+              ? `${(photo.blob.size / 1e6).toFixed(1)} MB · HEIC photo — preview isn't available in this browser; we'll check it on our server.`
+              : "This file can't be shown as a photo."}
           </p>
         </div>
       </div>
@@ -537,9 +544,11 @@ function Controls(props: {
           <button type="button" onClick={onRetake} className="min-h-13 flex-1 rounded-full border border-ink/15 bg-bone/80 text-[15px] font-semibold hover:border-ink/30">
             {photo.source === 'upload' ? 'Choose another' : 'Retake'}
           </button>
-          <button type="button" onClick={onUse} className="min-h-13 flex-1 rounded-full bg-paraiba text-[15px] font-semibold text-ink hover:bg-pool">
-            Try again
-          </button>
+          {send.retry && (
+            <button type="button" onClick={onUse} className="min-h-13 flex-1 rounded-full bg-paraiba text-[15px] font-semibold text-ink hover:bg-pool">
+              Try again
+            </button>
+          )}
         </div>
       </div>
     );
