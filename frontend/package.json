@@ -4,12 +4,17 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
+    "predev": "node tools/fetch-mediapipe.mjs",
     "dev": "vite",
+    "predev:phone": "node tools/fetch-mediapipe.mjs",
+    "dev:phone": "vite --host --mode phone",
+    "prebuild": "node tools/fetch-mediapipe.mjs",
     "build": "vite build",
     "preview": "vite preview",
     "lint": "tsc --noEmit"
   },
   "dependencies": {
+    "@mediapipe/tasks-vision": "^1.3.0",
     "lenis": "^1.3.11",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
@@ -18,6 +23,7 @@
     "@tailwindcss/vite": "^4.1.14",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-basic-ssl": "^2.3.0",
     "@vitejs/plugin-react": "^5.0.4",
     "tailwindcss": "^4.1.14",
     "typescript": "~5.8.2",
