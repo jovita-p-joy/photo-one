@@ -9,10 +9,8 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from conftest import create_order, upload
+from conftest import PHOTO, create_order, pay, upload
 
-from app.database import SessionLocal
-from app.services.orders import mark_order_paid
 from app.worker import InlineExecutor, run_once
 from engine import config
 from engine.background import bg_model_available
@@ -31,7 +29,7 @@ def test_full_flow_with_the_real_engine(client):
     assert r.status_code == 202, r.text
     photo_id = r.json()["photo_id"]
 
-    assert run_once(InlineExecutor()) is True
+    assert run_once(InlineExecutor(), job_types=PHOTO) is True
 
     status = client.get(f"/api/photos/{photo_id}").json()
     assert status["job"]["status"] == "done", status
@@ -56,9 +54,12 @@ def test_full_flow_with_the_real_engine(client):
         assert order_now["status"] == "reupload_requested"
         return
     assert order_now["status"] == "ready_for_payment"
-    with SessionLocal() as s:
-        mark_order_paid(s, order["id"])
+    pay(client, order["id"])
     files = client.get(f"/api/orders/{order['id']}/files").json()
+    if not files["paid"]:
+        # a WARN verdict waits for an admin before the files are released
+        assert report["verdict"] == "warn"
+        return
     kinds = {(f["output_id"], f["format"]) for f in files["finals"]}
     assert kinds, "a paid order lists its final files"
     final = next(f for f in files["finals"] if f["format"] == "jpg" and f["output_id"] != "sheet")

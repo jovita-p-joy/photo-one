@@ -5,14 +5,12 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from PIL import Image
 
-from conftest import create_order, jpeg_bytes, upload
+from conftest import create_order, jpeg_bytes, pay, process, upload
 from test_jobs import fake_compute
 
 from app import signing
 from app.database import SessionLocal
 from app.models import Photo
-from app.services.orders import mark_order_paid
-from app.worker import InlineExecutor, run_once
 
 
 @pytest.fixture
@@ -20,7 +18,7 @@ def processed_order(client, db):
     """A guest order whose photo was processed (fake engine) with status final."""
     order = create_order(client)
     upload(client, order["id"], jpeg_bytes())
-    assert run_once(InlineExecutor(), fake_compute("final"))
+    process(fake_compute("final"))
     return order
 
 
@@ -80,17 +78,12 @@ def test_unpaid_final_is_refused_even_with_a_valid_signature(client, processed_o
 def test_original_is_never_served(client, processed_order):
     original = photo_of(processed_order["id"], "original")
     assert client.get(signed(original.id)).status_code == 403
-    mark_paid(processed_order["id"])
+    pay(client, processed_order["id"])
     assert client.get(signed(original.id)).status_code == 403
 
 
-def mark_paid(order_id):
-    with SessionLocal() as s:
-        mark_order_paid(s, order_id)
-
-
 def test_after_payment_finals_download(client, processed_order):
-    mark_paid(processed_order["id"])
+    pay(client, processed_order["id"])
     files = client.get(f"/api/orders/{processed_order['id']}/files").json()
     assert files["paid"] is True and len(files["finals"]) == 1
     r = client.get(files["finals"][0]["url"])

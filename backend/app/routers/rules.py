@@ -1,7 +1,13 @@
-"""Read-only country/document rule endpoints. Rules come from memory (loaded at startup)."""
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+"""Read-only country/document rule endpoints. Rules come from memory (loaded at startup,
+refreshed when an admin edits one); the price comes from the settings table."""
+from decimal import Decimal
 
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from app.database import get_session
+from app.services import settings_store
 from engine import rules
 from engine.rules import Document
 
@@ -34,9 +40,15 @@ def list_countries() -> list[CountrySummary]:
     ]
 
 
-@router.get("/documents/{slug}", response_model=Document)
-def get_document(slug: str) -> Document:
+class DocumentWithPrice(Document):
+    price_aed: Decimal
+
+
+@router.get("/documents/{slug}", response_model=DocumentWithPrice)
+def get_document(slug: str, session: Session = Depends(get_session)) -> DocumentWithPrice:
     try:
-        return rules.get_document(slug)
+        doc = rules.get_document(slug)
     except KeyError:
         raise HTTPException(status_code=404, detail=f"Unknown document: {slug}")
+    return DocumentWithPrice.model_validate(
+        doc.model_dump() | {"price_aed": settings_store.price_for(session, slug)})

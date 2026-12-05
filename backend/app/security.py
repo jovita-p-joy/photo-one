@@ -57,7 +57,31 @@ def decode_token(token: str) -> SessionClaims | None:
         # algorithms=[...] pins HS256 so a token claiming another algorithm ("none") is refused.
         p = jwt.decode(token, get_settings().jwt_secret, algorithms=["HS256"],
                        options={"require": ["sub", "exp"]})
+        if "purpose" in p:  # an email-verification token is not a session
+            return None
         return SessionClaims(uuid.UUID(p["sub"]), p.get("role", "customer"), bool(p.get("guest")))
+    except (jwt.PyJWTError, ValueError, KeyError):
+        return None
+
+
+def create_email_token(user_id: uuid.UUID, email: str) -> str:
+    """Email-verification token. 'purpose' keeps it from ever working as a session token (and
+    a session token from working here); 'email' makes it void if the account's email changes."""
+    s = get_settings()
+    now = datetime.now(timezone.utc)
+    payload = {"sub": str(user_id), "email": email, "purpose": "verify_email",
+               "iat": now, "exp": now + timedelta(hours=s.verify_email_hours)}
+    return jwt.encode(payload, s.jwt_secret, algorithm="HS256")
+
+
+def decode_email_token(token: str) -> tuple[uuid.UUID, str] | None:
+    """(user id, email) from a valid verification token, else None."""
+    try:
+        p = jwt.decode(token, get_settings().jwt_secret, algorithms=["HS256"],
+                       options={"require": ["sub", "exp", "purpose", "email"]})
+        if p["purpose"] != "verify_email":
+            return None
+        return uuid.UUID(p["sub"]), str(p["email"])
     except (jwt.PyJWTError, ValueError, KeyError):
         return None
 

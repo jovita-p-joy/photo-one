@@ -1,0 +1,8 @@
+Hello,
+
+We received your order #$order_ref for a $document_name photo.
+Price: AED $price
+
+Upload your photo and we will check it against the official requirements. You only pay once the photo passes.
+
+Open your order: $order_url

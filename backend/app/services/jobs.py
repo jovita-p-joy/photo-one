@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.models import Job
 
-CLAIM_SQL = text("""
+_CLAIM = """
     UPDATE jobs
        SET status = 'processing',
            attempts = attempts + 1,
@@ -31,36 +31,49 @@ CLAIM_SQL = text("""
            locked_until = now() + make_interval(secs => :lock_s)
      WHERE id = (
             SELECT id FROM jobs
-             WHERE (status = 'queued' AND run_after <= now())
-                OR (status = 'processing' AND locked_until < now())
+             WHERE ((status = 'queued' AND run_after <= now())
+                    OR (status = 'processing' AND locked_until < now())){types}
              ORDER BY created_at
              LIMIT 1
              FOR UPDATE SKIP LOCKED)
- RETURNING id, order_id, photo_id, job_type, attempts
-""")
+ RETURNING id, order_id, photo_id, job_type, attempts, payload
+"""
+CLAIM_SQL = text(_CLAIM.format(types=""))
+# Same, limited to some job types (python -m app.worker --only send_email).
+CLAIM_TYPES_SQL = text(_CLAIM.format(types="\n               AND job_type = ANY(:types)"))
 
 
 @dataclass(frozen=True)
 class ClaimedJob:
     id: uuid.UUID
-    order_id: uuid.UUID
+    order_id: uuid.UUID | None
     photo_id: uuid.UUID | None
     job_type: str
     attempts: int   # including this one
+    payload: dict | None = None
+
+    @property
+    def final_attempt(self) -> bool:
+        """True if a failure now would be the last one (no retry after it)."""
+        return self.attempts >= get_settings().job_max_attempts
 
 
-def enqueue(session: Session, order_id: uuid.UUID, photo_id: uuid.UUID | None,
-            job_type: str = "process_photo") -> Job:
+def enqueue(session: Session, order_id: uuid.UUID | None, photo_id: uuid.UUID | None,
+            job_type: str = "process_photo", payload: dict | None = None) -> Job:
     """Add a job (caller commits, so the job is created in the same transaction as its photo)."""
-    job = Job(order_id=order_id, photo_id=photo_id, job_type=job_type, status="queued")
+    job = Job(order_id=order_id, photo_id=photo_id, job_type=job_type, status="queued",
+              payload=payload)
     session.add(job)
     return job
 
 
-def claim(session: Session) -> ClaimedJob | None:
-    """Take the next runnable job, or None. Commits."""
+def claim(session: Session, job_types: tuple[str, ...] | None = None) -> ClaimedJob | None:
+    """Take the next runnable job (of these types, if given), or None. Commits."""
     s = get_settings()
-    row = session.execute(CLAIM_SQL, {"lock_s": s.job_timeout_s + s.job_lock_grace_s}).first()
+    params: dict = {"lock_s": s.job_timeout_s + s.job_lock_grace_s}
+    if job_types:
+        params["types"] = list(job_types)
+    row = session.execute(CLAIM_TYPES_SQL if job_types else CLAIM_SQL, params).first()
     session.commit()
     return ClaimedJob(*row) if row else None
 

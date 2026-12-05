@@ -13,7 +13,7 @@ from app.database import get_session
 from app.deps import current_user, load_order_for
 from app.models import Job, Photo, User
 from app.ratelimit import client_ip, limiter
-from app.services import jobs
+from app.services import jobs, order_flow
 from app.services.orders import UPLOADABLE, latest_attempt
 from app.services.uploads import UploadError, clean_upload
 from app.storage import get_storage
@@ -81,7 +81,8 @@ async def upload_photo(request: Request, order_id: uuid.UUID = Form(...), file: 
         session.add(photo)
         session.flush()
         job = jobs.enqueue(session, order.id, photo.id)
-        order.status = "processing"
+        order_flow.set_status(order, "processing")
+        order.verdict = None  # the new photo has no verdict yet (checkout waits for it)
         session.commit()
     except Exception:
         session.rollback()

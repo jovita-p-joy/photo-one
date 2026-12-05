@@ -4,10 +4,15 @@ countries / document_rules / document_rule_versions tables.
 Orders reference document_rules rows and record the rule VERSION they were made with, so the
 worker processes each photo with exactly that rule even if the file changes later.
 Runs at API and worker start-up. Idempotent: an unchanged rule writes nothing; a changed
-rule gets current_version + 1 and a new version row. Price and is_active are NOT touched
-(they will be edited in the admin panel).
+rule gets current_version + 1 and a new version row. is_active is NOT touched.
+
+Once an admin has edited a rule (document_rules.updated_by is set) the DATABASE owns it: the
+file no longer overwrites it at start-up (a warning is logged if they differ), and
+refresh_cache() puts the database version into the in-memory registry instead.
 """
 from __future__ import annotations
+
+import logging
 
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
@@ -17,6 +22,8 @@ from engine import rules
 from engine.rules import Document
 
 RULES_SYNC_LOCK = 7_001  # any fixed number, unique to this lock
+
+log = logging.getLogger("photo_one.rules_sync")
 
 
 def rule_json(doc: Document) -> dict:
@@ -47,6 +54,10 @@ def sync_rules(session: Session) -> None:
                 session.flush()
                 session.add(DocumentRuleVersion(document_rule_id=row.id, version=1, rule=data,
                                                 change_note="initial import from rule file"))
+            elif row.updated_by is not None:
+                if row.rule != data:
+                    log.warning("rule file for %s differs from the admin-edited rule in the database; "
+                                "keeping the database version", doc.slug)
             elif row.rule != data:
                 row.current_version += 1
                 row.rule, row.name, row.doc_type = data, doc.name, doc.doc_type
@@ -54,4 +65,13 @@ def sync_rules(session: Session) -> None:
                 session.add(DocumentRuleVersion(document_rule_id=row.id, version=row.current_version,
                                                 rule=data, change_note="rule file changed"))
     session.commit()
+
+
+def refresh_cache(session: Session) -> None:
+    """Load admin-edited rules from the database into the in-memory registry."""
+    for row in session.scalars(select(DocumentRule).where(DocumentRule.updated_by.is_not(None))):
+        try:
+            rules.set_document(Document.model_validate(row.rule))
+        except KeyError:
+            pass  # a document that is no longer in any rule file: nothing to replace
 

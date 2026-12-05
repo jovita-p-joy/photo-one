@@ -1,0 +1,14 @@
+Hello,
+
+Thank you for your payment. This is your receipt.
+
+Order:              #$order_ref
+Item:               $document_name photo
+Price:              AED $price
+Reward points used: $points_redeemed (AED -$points_value)
+Paid:               AED $amount_paid
+Payment reference:  $payment_ref
+Date:               $paid_at
+
+$points_text
+$release_text

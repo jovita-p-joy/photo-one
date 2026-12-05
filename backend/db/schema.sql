@@ -21,9 +21,11 @@ CREATE TYPE order_status    AS ENUM (
   'pending_payment',   -- payment created, waiting for webhook
   'paid',              -- webhook confirmed; downloads unlocked
   'payment_failed',
-  'cancelled'
+  'cancelled',
+  'refunded'           -- admin refunded; files withdrawn, points reversed
 );
-CREATE TYPE photo_kind      AS ENUM ('original', 'mask', 'processed', 'preview_watermarked', 'print_sheet');
+CREATE TYPE photo_kind      AS ENUM ('original', 'mask', 'processed', 'preview_watermarked', 'print_sheet',
+                                     'debug');  -- check overlay, admin only
 CREATE TYPE check_level     AS ENUM ('pass', 'warn', 'fail');
 CREATE TYPE job_status      AS ENUM ('queued', 'processing', 'done', 'failed');
 CREATE TYPE payment_status  AS ENUM ('created', 'pending', 'completed', 'failed', 'cancelled', 'refunded');
@@ -41,6 +43,7 @@ CREATE TABLE users (
   password_hash  TEXT,
   role           user_role   NOT NULL DEFAULT 'customer',
   is_guest       BOOLEAN     NOT NULL DEFAULT FALSE,
+  email_verified_at TIMESTAMPTZ,            -- proves the email: links earlier guest orders
   created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -68,7 +71,6 @@ CREATE TABLE document_rules (
   rule                JSONB   NOT NULL,
   current_version     INT     NOT NULL DEFAULT 1,
   needs_confirmation  BOOLEAN NOT NULL DEFAULT FALSE,   -- shows "to confirm" badge in admin
-  price_aed           NUMERIC(10,2) NOT NULL DEFAULT 0,
   is_active           BOOLEAN NOT NULL DEFAULT TRUE,
   updated_by          UUID    REFERENCES users(id),
   updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -100,8 +102,10 @@ CREATE TABLE orders (
   points_redeemed    INT          NOT NULL DEFAULT 0,
   amount_due_aed     NUMERIC(10,2) NOT NULL,
   confidence         NUMERIC(4,3),                       -- overall engine confidence 0..1
+  verdict            check_level,                        -- engine verdict of the latest upload
   created_at         TIMESTAMPTZ  NOT NULL DEFAULT now(),
   paid_at            TIMESTAMPTZ,
+  released_at        TIMESTAMPTZ,                        -- final files handed out (after review if needed)
   expires_at         TIMESTAMPTZ                          -- photos auto-deleted after this
 );
 CREATE INDEX idx_orders_user    ON orders(user_id);
@@ -119,6 +123,8 @@ CREATE TABLE photos (
   width_px      INT,
   height_px     INT,
   size_kb       INT,
+  approved_by   UUID REFERENCES users(id),   -- admin override of a FAIL verdict (originals)
+  approved_at   TIMESTAMPTZ,
   deleted_at    TIMESTAMPTZ,             -- set by the daily cleanup task
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -142,9 +148,10 @@ CREATE INDEX idx_validation_check ON validation_results(check_id);
 -- ---------- Jobs (the queue itself; workers claim rows with FOR UPDATE SKIP LOCKED) ----------
 CREATE TABLE jobs (
   id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  order_id      UUID       NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  order_id      UUID       REFERENCES orders(id) ON DELETE CASCADE,  -- NULL: e.g. verification email
   photo_id      UUID       REFERENCES photos(id) ON DELETE CASCADE,  -- the original to process
-  job_type      TEXT       NOT NULL,      -- 'process_photo' | 'reprocess' | 'print_sheet'
+  job_type      TEXT       NOT NULL,      -- 'process_photo' | 'send_email'
+  payload       JSONB,                    -- job input: email data, {"force_final": true}
   status        job_status NOT NULL DEFAULT 'queued',
   attempts      INT        NOT NULL DEFAULT 0,
   error         TEXT,                     -- last error (internal; customers see a generic message)
@@ -202,15 +209,15 @@ CREATE TABLE reward_ledger (
   user_id     UUID NOT NULL REFERENCES users(id),
   order_id    UUID REFERENCES orders(id),
   delta       INT  NOT NULL,              -- +earned / -redeemed
-  reason      TEXT NOT NULL,              -- 'earned_on_payment' | 'redeemed' | 'refund_reversal' | 'admin_adjustment'
+  reason      TEXT NOT NULL,              -- 'earned_on_payment' | 'redeemed' | 'refund_reversal' | 'refund_return' | 'admin_adjustment'
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (order_id, reason)
 );
 CREATE INDEX idx_reward_user ON reward_ledger(user_id);
 
 -- ---------- App settings (editable in admin) ----------
--- Keys: 'validation_thresholds', 'reward_rules', 'retention_days',
---       'upload_limits', 'watermark'
+-- Keys: 'prices', 'reward_rules', 'review_warn_before_release', 'download_link_days'
+-- (defaults in app/services/settings_store.py; a missing row means the default).
 CREATE TABLE settings (
   key         TEXT PRIMARY KEY,
   value       JSONB NOT NULL,
@@ -222,9 +229,27 @@ CREATE TABLE settings (
 CREATE TABLE email_log (
   id           BIGSERIAL PRIMARY KEY,
   order_id     UUID REFERENCES orders(id) ON DELETE SET NULL,
+  user_id      UUID REFERENCES users(id) ON DELETE SET NULL,
   to_email     TEXT NOT NULL,
-  template     TEXT NOT NULL,             -- 'order_confirmation' | 'payment_confirmation' | 'download_ready' | 'reupload_request'
+  template     TEXT NOT NULL,             -- 'order_received' | 'retake_needed' | 'download_ready' | 'payment_receipt' | 'verify_email'
+  subject      TEXT,
   provider_id  TEXT,
-  status       TEXT NOT NULL DEFAULT 'queued',
+  status       TEXT NOT NULL DEFAULT 'queued',  -- queued | sent | failed
+  error        TEXT,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  sent_at      TIMESTAMPTZ
+);
+
+-- ---------- Audit log (every admin action: who, what, when, before/after) ----------
+CREATE TABLE audit_log (
+  id           BIGSERIAL PRIMARY KEY,
+  admin_id     UUID NOT NULL REFERENCES users(id),
+  action       TEXT NOT NULL,             -- 'order.approve' | 'order.refund' | 'document.edit' | 'setting.edit' ...
+  target_type  TEXT NOT NULL,             -- 'order' | 'document' | 'setting'
+  target_id    TEXT NOT NULL,
+  before       JSONB,
+  after        JSONB,
+  note         TEXT,
   created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE INDEX idx_audit_created ON audit_log(created_at);

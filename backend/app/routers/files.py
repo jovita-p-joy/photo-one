@@ -3,7 +3,7 @@
 No session is needed: the signed URL itself is the permission, and it expires in minutes.
 It is only handed out by GET /api/orders/{id}/files to the order's owner (or an admin).
 The payment rule is checked again here, so even a URL issued by mistake cannot download a
-final file of an unpaid order.
+final file of an unpaid (or not yet released, or refunded) order.
 """
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from app import signing
 from app.database import get_session
 from app.models import Order, Photo
+from app.services.order_flow import is_released
 from app.services.orders import FINAL_KINDS, PREVIEW_KIND
 from app.storage import CONTENT_TYPES, get_storage
 
@@ -33,10 +34,10 @@ def download(file_id: uuid.UUID, exp: int = Query(...), sig: str = Query(..., ma
         raise HTTPException(404, "File not found.")
     if photo.kind in FINAL_KINDS:
         order = session.get(Order, photo.order_id)
-        if order is None or order.status != "paid":
+        if order is None or not is_released(order):
             raise HTTPException(403, "This file is available after payment.")
     elif photo.kind != PREVIEW_KIND:
-        # Originals and masks are never served through customer links.
+        # Originals, masks and debug overlays are never served through customer links.
         raise HTTPException(403, FORBIDDEN)
     try:
         data = get_storage().open(photo.storage_key)

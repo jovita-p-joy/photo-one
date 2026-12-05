@@ -21,8 +21,8 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 USER_ROLES = ("customer", "admin")
 SUBJECTS = ("adult", "child", "infant")
 ORDER_STATUSES = ("draft", "processing", "needs_review", "reupload_requested", "ready_for_payment",
-                  "pending_payment", "paid", "payment_failed", "cancelled")
-PHOTO_KINDS = ("original", "mask", "processed", "preview_watermarked", "print_sheet")
+                  "pending_payment", "paid", "payment_failed", "cancelled", "refunded")
+PHOTO_KINDS = ("original", "mask", "processed", "preview_watermarked", "print_sheet", "debug")
 CHECK_LEVELS = ("pass", "warn", "fail")
 JOB_STATUSES = ("queued", "processing", "done", "failed")
 PAYMENT_STATUSES = ("created", "pending", "completed", "failed", "cancelled", "refunded")
@@ -60,6 +60,7 @@ class User(Base):
     password_hash: Mapped[str | None] = mapped_column(Text)
     role: Mapped[str] = mapped_column(user_role, nullable=False, server_default="customer", default="customer")
     is_guest: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"), default=False)
+    email_verified_at: Mapped[datetime | None] = mapped_column(TZ)
     created_at: Mapped[datetime] = mapped_column(TZ, nullable=False, server_default=NOW)
     updated_at: Mapped[datetime] = mapped_column(TZ, nullable=False, server_default=NOW)
 
@@ -89,7 +90,7 @@ class DocumentRule(Base):
     rule: Mapped[dict] = mapped_column(JSONB, nullable=False)
     current_version: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"), default=1)
     needs_confirmation: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"), default=False)
-    price_aed: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False, server_default=text("0"), default=0)
+    # Price: settings table, key 'prices' (app/services/settings_store.py).
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"), default=True)
     updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
     updated_at: Mapped[datetime] = mapped_column(TZ, nullable=False, server_default=NOW)
@@ -120,8 +121,12 @@ class Order(Base):
     points_redeemed: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"), default=0)
     amount_due_aed: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
     confidence: Mapped[Decimal | None] = mapped_column(Numeric(4, 3))
+    # Engine verdict of the latest upload (pass/warn/fail); None before the first result.
+    verdict: Mapped[str | None] = mapped_column(check_level)
     created_at: Mapped[datetime] = mapped_column(TZ, nullable=False, server_default=NOW)
     paid_at: Mapped[datetime | None] = mapped_column(TZ)
+    # Set when the final files are handed to the customer (at payment, or after admin review).
+    released_at: Mapped[datetime | None] = mapped_column(TZ)
     expires_at: Mapped[datetime | None] = mapped_column(TZ)
 
     __table_args__ = (
@@ -142,6 +147,9 @@ class Photo(Base):
     width_px: Mapped[int | None] = mapped_column(Integer)
     height_px: Mapped[int | None] = mapped_column(Integer)
     size_kb: Mapped[int | None] = mapped_column(Integer)
+    # Admin override of a FAIL verdict (originals only): who approved it, and when.
+    approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    approved_at: Mapped[datetime | None] = mapped_column(TZ)
     deleted_at: Mapped[datetime | None] = mapped_column(TZ)
     created_at: Mapped[datetime] = mapped_column(TZ, nullable=False, server_default=NOW)
     __table_args__ = (Index("idx_photos_order", "order_id"),)
@@ -166,9 +174,11 @@ class ValidationResult(Base):
 class Job(Base):
     __tablename__ = "jobs"
     id: Mapped[uuid.UUID] = uuid_pk()
-    order_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"), nullable=False)
+    # None for jobs that belong to no order (e.g. the email-verification email).
+    order_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"))
     photo_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("photos.id", ondelete="CASCADE"))
     job_type: Mapped[str] = mapped_column(Text, nullable=False)
+    payload: Mapped[dict | None] = mapped_column(JSONB)   # job input (send_email, force_final)
     status: Mapped[str] = mapped_column(job_status, nullable=False, server_default="queued", default="queued")
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"), default=0)
     error: Mapped[str | None] = mapped_column(Text)
@@ -243,8 +253,26 @@ class EmailLog(Base):
     __tablename__ = "email_log"
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     order_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("orders.id", ondelete="SET NULL"))
+    user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     to_email: Mapped[str] = mapped_column(Text, nullable=False)
     template: Mapped[str] = mapped_column(Text, nullable=False)
+    subject: Mapped[str | None] = mapped_column(Text)
     provider_id: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(Text, nullable=False, server_default="queued", default="queued")
+    error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(TZ, nullable=False, server_default=NOW)
+    sent_at: Mapped[datetime | None] = mapped_column(TZ)
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_log"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    admin_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
+    action: Mapped[str] = mapped_column(Text, nullable=False)        # e.g. 'order.approve'
+    target_type: Mapped[str] = mapped_column(Text, nullable=False)   # 'order' | 'document' | 'setting'
+    target_id: Mapped[str] = mapped_column(Text, nullable=False)
+    before: Mapped[object | None] = mapped_column(JSONB)
+    after: Mapped[object | None] = mapped_column(JSONB)
+    note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(TZ, nullable=False, server_default=NOW)
+    __table_args__ = (Index("idx_audit_created", "created_at"),)

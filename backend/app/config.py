@@ -17,7 +17,7 @@ class Settings(BaseSettings):
 
     # e.g. postgresql+psycopg://postgres:secret@localhost:5432/photo_one
     database_url: str
-    # "development" enables dev-only helpers (scripts/dev_mark_paid.py). Anything else = production.
+    # "development" enables dev-only helpers. Anything else = production.
     environment: str = "production"
 
     # ---- Auth ----
@@ -66,6 +66,26 @@ class Settings(BaseSettings):
     preview_max_px: int = 600
     preview_jpeg_quality: int = 70
     watermark_text: str = "PREVIEW · Photo One"
+
+    # ---- Public URLs (links inside emails and payment redirects must be absolute) ----
+    public_api_url: str = "http://127.0.0.1:8000"
+
+    # ---- Payments ----
+    # "mock": our own /mock-pay page + signed webhook (development). "ziina": the real provider
+    # (stub until we have keys). Prices, points and review policy are in the settings TABLE.
+    payment_provider: str = "mock"
+    ziina_api_key: str = ""
+    ziina_webhook_secret: str = ""
+
+    # ---- Email ----
+    # "dev": each email is written as an HTML file to storage/emails/ (open it in a browser).
+    # "brevo": sent through the Brevo transactional API.
+    email_provider: str = "dev"
+    brevo_api_key: str = ""
+    email_from: str = "no-reply@photo-one.example"
+    email_from_name: str = "Photo One"
+    # Email verification links are valid this long.
+    verify_email_hours: int = 48
 
     @property
     def upload_max_bytes(self) -> int:

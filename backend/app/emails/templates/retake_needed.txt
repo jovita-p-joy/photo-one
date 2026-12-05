@@ -1,0 +1,9 @@
+Hello,
+
+Your photo for order #$order_ref ($document_name) needs to be taken again. This is what to fix:
+
+$messages_text
+$note_text
+Please take a new photo and upload it. There is no extra charge.
+
+Upload a new photo: $order_url

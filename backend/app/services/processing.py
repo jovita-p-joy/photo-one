@@ -6,8 +6,11 @@ results. That way a job killed for taking too long cannot leave half-written row
 """
 from __future__ import annotations
 
+import io
 import json
 from dataclasses import dataclass, field
+
+from PIL import Image
 
 from engine.checks import Check
 from engine.image_io import load_image
@@ -22,7 +25,7 @@ AGE_GROUPS = {"adult": None, "child": "under_10", "infant": "under_1"}
 
 @dataclass
 class OutFile:
-    kind: str            # "processed" | "print_sheet" | "preview_watermarked"
+    kind: str            # "processed" | "print_sheet" | "preview_watermarked" | "debug"
     output_id: str       # rule output id ("print", "digital"), or "sheet"
     format: str          # "jpg" | "png" | "pdf"
     data: bytes = field(repr=False)
@@ -58,12 +61,22 @@ def customer_check(c: Check) -> dict:
                     "threshold": c.threshold, "message_for_user": c.message})
 
 
+def _jpeg(rgb, quality: int = 85) -> bytes:
+    buf = io.BytesIO()
+    Image.fromarray(rgb).save(buf, format="JPEG", quality=quality)
+    return buf.getvalue()
+
+
 def compute(original_jpeg: bytes, rule: dict, subject: str, watermark_text: str,
-            preview_max_px: int, preview_quality: int) -> EngineOutput:
+            preview_max_px: int, preview_quality: int, force_final: bool = False) -> EngineOutput:
+    """force_final: an admin approved this photo despite a FAIL verdict (with a note, audited).
+    Then the deliverable files are made for engine status "preview" too. Never for "none":
+    without outputs there is nothing to deliver."""
     document = Document.model_validate(rule)
     image = load_image(original_jpeg)
     # = engine.pipeline.process(image, slug), but with the order's own rule version.
-    result = process_document(analyse(image), document, age_group=AGE_GROUPS[subject])
+    # debug=True: also draws the check overlay the admin sees (cheap next to the analysis).
+    result = process_document(analyse(image), document, debug=True, age_group=AGE_GROUPS[subject])
 
     files: list[OutFile] = []
     # One watermarked preview per output, even for a failed photo: the customer sees what
@@ -71,8 +84,13 @@ def compute(original_jpeg: bytes, rule: dict, subject: str, watermark_text: str,
     for r in result.outputs:
         data, w, h = make_preview(r.rgb, watermark_text, preview_max_px, preview_quality)
         files.append(OutFile("preview_watermarked", r.output_id, "jpg", data, w, h))
-    # Deliverable files only for a photo that passed: a failing one must never be sold.
-    if result.status == "final":
+    # Admin-only overlay of every check (never served to customers).
+    if "checks" in result.debug:
+        dbg = result.debug["checks"]
+        files.append(OutFile("debug", "checks", "jpg", _jpeg(dbg), dbg.shape[1], dbg.shape[0]))
+    # Deliverable files only for a photo that passed (or a fail an admin approved): a failing
+    # one is never sold on the engine's word alone.
+    if result.status == "final" or (force_final and result.status == "preview"):
         for f in result.files:
             files.append(OutFile("processed", f.output_id, f.format, f.data, *f.size))
         if result.sheet is not None:

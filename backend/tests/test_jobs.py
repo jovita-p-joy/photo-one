@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from sqlalchemy import text
 
-from conftest import create_order, jpeg_bytes, upload
+from conftest import PHOTO, create_order, jpeg_bytes, upload
 
 from app.config import get_settings
 from app.database import SessionLocal
@@ -19,20 +19,29 @@ from app.services.watermark import make_preview
 from app.worker import InlineExecutor, JobTimeout, PoolExecutor, run_once
 
 
-def fake_compute(status="final"):
-    """Stands in for the engine: one 'print' output, a preview, and a report."""
-    def compute(data, rule, subject, wm_text, max_px, quality):
+def fake_compute(mode="final"):
+    """Stands in for the engine: one 'print' output, a preview, a debug image and a report.
+    mode: "final" (verdict pass), "warn" (final, verdict warn), "preview" (verdict fail, has
+    outputs) or "none" (verdict fail, no outputs). Honours force_final like the real compute."""
+    status = {"final": "final", "warn": "final", "preview": "preview", "none": "none"}[mode]
+    level = {"final": "pass", "warn": "warn", "preview": "fail", "none": "fail"}[mode]
+
+    def compute(data, rule, subject, wm_text, max_px, quality, force_final=False):
         rgb = np.full((1200, 960, 3), 200, np.uint8)
-        preview, w, h = make_preview(rgb, wm_text, max_px, quality)
-        files = [OutFile("preview_watermarked", "print", "jpg", preview, w, h)]
-        if status == "final":
+        files = []
+        if status != "none":
+            preview, w, h = make_preview(rgb, wm_text, max_px, quality)
+            files.append(OutFile("preview_watermarked", "print", "jpg", preview, w, h))
+        if status == "final" or (force_final and status == "preview"):
             files.append(OutFile("processed", "print", "jpg", jpeg_bytes(480, 600), 480, 600))
-        check = {"id": "sharpness", "level": "pass" if status == "final" else "fail", "passed": status == "final",
+        check = {"id": "sharpness", "level": level, "passed": level != "fail",
                  "value": 31.5, "threshold": [15, 25], "message": "Hold the camera still."}
-        report = {"status": status, "verdict": check["level"], "document": rule["slug"],
+        msgs = [] if level == "pass" else [{"id": "sharpness", "level": level,
+                                            "message_for_user": check["message"]}]
+        report = {"status": status, "verdict": level, "document": rule["slug"],
                   "checks": [{**{k: check[k] for k in ("id", "passed", "level", "value", "threshold")},
-                              "message_for_user": check["message"]}], "messages": []}
-        return EngineOutput(status, check["level"], report, [check], files)
+                              "message_for_user": check["message"]}], "messages": msgs}
+        return EngineOutput(status, level, report, [check], files)
     return compute
 
 
@@ -112,18 +121,18 @@ def test_retry_then_fail_after_max_attempts(client, db, monkeypatch):
     photo_id = upload(client, order["id"], jpeg_bytes()).json()["photo_id"]
 
     for attempt in (1, 2):
-        assert run_once(InlineExecutor(), failing_compute) is True
+        assert run_once(InlineExecutor(), failing_compute, PHOTO) is True
         with SessionLocal() as s:
             job = s.query(Job).filter_by(photo_id=photo_id).one()
             assert (job.status, job.attempts) == ("queued", attempt)  # back in the queue
             assert "engine exploded" in job.error
-    assert run_once(InlineExecutor(), failing_compute) is True
+    assert run_once(InlineExecutor(), failing_compute, PHOTO) is True
     with SessionLocal() as s:
         job = s.query(Job).filter_by(photo_id=photo_id).one()
         assert (job.status, job.attempts) == ("failed", 3)
         assert "RuntimeError: engine exploded" in job.error and job.finished_at is not None
         assert s.get(Order, order["id"]).status == "draft"  # customer may upload again
-    assert run_once(InlineExecutor(), failing_compute) is False  # failed jobs are not retried
+    assert run_once(InlineExecutor(), failing_compute, PHOTO) is False  # failed jobs are not retried
     # the customer sees a friendly message, not the traceback
     status = client.get(f"/api/photos/{photo_id}").json()
     assert status["job"]["status"] == "failed"
@@ -134,10 +143,10 @@ def test_retry_waits_for_the_backoff(client, db, monkeypatch):
     monkeypatch.setattr(get_settings(), "job_retry_backoff_s", [60])
     order = create_order(client)
     upload(client, order["id"], jpeg_bytes())
-    assert run_once(InlineExecutor(), failing_compute) is True
-    assert run_once(InlineExecutor(), failing_compute) is False  # not runnable for 60 s
+    assert run_once(InlineExecutor(), failing_compute, PHOTO) is True
+    assert run_once(InlineExecutor(), failing_compute, PHOTO) is False  # not runnable for 60 s
     with SessionLocal() as s:
-        job = s.query(Job).one()
+        job = s.query(Job).filter_by(job_type="process_photo").one()
         assert job.run_after > datetime.now(timezone.utc) + timedelta(seconds=50)
 
 
@@ -165,9 +174,9 @@ def test_stale_processing_job_is_reclaimed(db):
 def test_done_job_saves_outputs_report_and_checks(client, db):
     order = create_order(client)
     photo_id = upload(client, order["id"], jpeg_bytes()).json()["photo_id"]
-    assert run_once(InlineExecutor(), fake_compute("final")) is True
+    assert run_once(InlineExecutor(), fake_compute("final"), PHOTO) is True
     with SessionLocal() as s:
-        job = s.query(Job).one()
+        job = s.query(Job).filter_by(job_type="process_photo").one()
         assert job.status == "done" and job.attempts == 1 and job.error is None
         kinds = sorted(p.kind for p in s.query(Photo).filter(Photo.kind != "original"))
         assert kinds == ["preview_watermarked", "processed"]
@@ -184,7 +193,7 @@ def test_done_job_saves_outputs_report_and_checks(client, db):
 def test_failed_photo_gets_no_final_files(client, db):
     order = create_order(client)
     upload(client, order["id"], jpeg_bytes())
-    run_once(InlineExecutor(), fake_compute("preview"))
+    run_once(InlineExecutor(), fake_compute("preview"), PHOTO)
     with SessionLocal() as s:
         assert [p.kind for p in s.query(Photo).filter(Photo.kind != "original")] == ["preview_watermarked"]
         assert s.get(Order, order["id"]).status == "reupload_requested"

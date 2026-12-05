@@ -71,27 +71,44 @@ def migrated():
 
 # Tables emptied before each DB test (countries / document rules stay: they come from the
 # rule files). DELETE, not TRUNCATE: TRUNCATE users would also need document_rules (FK).
-_CLEAN = ["email_log", "settings", "reward_ledger", "reviews", "webhook_events", "payments",
-          "jobs", "validation_results", "photos", "orders", "users"]
+_CLEAN = ["audit_log", "email_log", "settings", "reward_ledger", "reviews", "webhook_events",
+          "payments", "jobs", "validation_results", "photos", "orders", "users"]
 
 
 @pytest.fixture
 def db(migrated, tmp_path):
-    """Empty tables, files stored in a temp folder, rate limits reset."""
+    """Empty tables, files stored in a temp folder, rate limits reset, the mock payment
+    provider, and emails written to tmp_path/emails (DevProvider)."""
     from sqlalchemy import text
 
     from app.database import engine
+    from app.emails import DevProvider, set_email_provider
+    from app.payments import set_provider
+    from app.payments.mock import MockProvider
     from app.ratelimit import limiter
     from app.storage import LocalStorage, set_storage
 
     with engine.begin() as conn:
+        # Admin-edited rule rows point at users (updated_by / changed_by): hand them back to
+        # the files first (test_admin restores the rule content itself).
+        conn.execute(text("UPDATE document_rules SET updated_by = NULL"))
+        conn.execute(text("UPDATE document_rule_versions SET changed_by = NULL"))
         for t in _CLEAN:
             conn.execute(text(f"DELETE FROM {t}"))
     limiter.reset()
     storage = LocalStorage(tmp_path / "storage")
     set_storage(storage)
+    set_provider(MockProvider())
+    set_email_provider(DevProvider(tmp_path / "emails"))
     yield storage
     set_storage(None)
+    set_provider(None)
+    set_email_provider(None)
+
+
+@pytest.fixture
+def emails_dir(db, tmp_path):
+    return tmp_path / "emails"
 
 
 @pytest.fixture
@@ -161,3 +178,81 @@ def upload(client, order_id: str, data: bytes, filename: str = "photo.jpg",
            content_type: str = "image/jpeg"):
     return client.post("/api/photos", data={"order_id": order_id},
                        files={"file": (filename, data, content_type)})
+
+
+# ---- jobs, payments, admin ----
+
+PHOTO = ("process_photo",)   # run_once(..., PHOTO): only photo jobs (emails are queued too)
+
+
+def process(compute) -> None:
+    """Run the queued photo job with a fake engine (tests/test_jobs.fake_compute)."""
+    from app.worker import InlineExecutor, run_once
+
+    assert run_once(InlineExecutor(), compute, PHOTO) is True
+
+
+def send_emails() -> int:
+    """Run every queued email job; returns how many ran."""
+    from app.worker import InlineExecutor, run_once
+
+    n = 0
+    while run_once(InlineExecutor(), job_types=("send_email",)):
+        n += 1
+    return n
+
+
+def webhook(client, session_id: str, outcome: str = "completed", amount_minor: int | None = None,
+            currency: str = "AED", event_id: str | None = None):
+    """POST a correctly signed mock webhook (amount defaults to the payment's own amount)."""
+    from sqlalchemy import select
+
+    from app.database import SessionLocal
+    from app.models import Payment
+    from app.payments.base import to_minor
+    from app.payments.mock import MockProvider
+
+    if amount_minor is None:
+        with SessionLocal() as s:
+            p = s.scalar(select(Payment).where(Payment.provider_payment_id == session_id))
+            amount_minor = to_minor(p.amount_aed)
+    body, headers = MockProvider.build_webhook(session_id, outcome, amount_minor, currency, event_id)
+    return client.post("/api/payments/webhook/mock", content=body, headers=headers)
+
+
+def checkout(client, order_id: str, points: int = 0) -> dict:
+    r = client.post(f"/api/orders/{order_id}/checkout", json={"points": points})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def session_of(redirect_url: str) -> str:
+    return redirect_url.rsplit("/", 1)[1]
+
+
+def pay(client, order_id: str, points: int = 0) -> dict:
+    """Checkout + a signed 'completed' webhook: the only way an order becomes paid."""
+    co = checkout(client, order_id, points)
+    r = webhook(client, session_of(co["redirect_url"]))
+    assert r.status_code == 200 and r.json()["result"] == "paid", r.text
+    return co
+
+
+def make_admin(make_client, email: str = "admin@example.com", password: str = "admin pass 123"):
+    """A client logged in as an admin (created directly in the database)."""
+    from app.database import SessionLocal
+    from app.models import User
+    from app.security import hash_password
+
+    with SessionLocal() as s:
+        s.add(User(name="Admin", email=email, password_hash=hash_password(password), role="admin"))
+        s.commit()
+    c = make_client()
+    r = c.post("/api/auth/login", json={"email": email, "password": password})
+    assert r.status_code == 200, r.text
+    return c
+
+
+@pytest.fixture
+def admin(make_client):
+    return make_admin(make_client)

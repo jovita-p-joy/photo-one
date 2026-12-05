@@ -301,7 +301,8 @@ def load_rules(folder: Path | str = DEFAULT_RULES_DIR) -> dict[str, Document]:
 
 # ------------------------------------------------- in-memory registry (startup)
 
-# Filled once by init_rules() at app startup; read-only afterwards.
+# Filled by init_rules() at app startup; afterwards only set_document() changes one entry
+# (an admin edited that rule in the database).
 _countries: list[CountryRules] | None = None
 _documents: dict[str, Document] | None = None
 
@@ -328,3 +329,16 @@ def get_document(slug: str) -> Document:
     """The rules for one document. Raises KeyError if the slug is unknown."""
     _require_loaded()
     return _documents[slug]
+
+
+def set_document(doc: Document) -> None:
+    """Replace one document in the in-memory registry (after an admin edit of its rule).
+    The country list is updated too, so /api/countries and get_document agree."""
+    _require_loaded()
+    if doc.slug not in _documents:
+        raise KeyError(doc.slug)
+    _documents[doc.slug] = doc
+    for country in _countries:
+        for i, d in enumerate(country.documents):
+            if d.slug == doc.slug:
+                country.documents[i] = doc

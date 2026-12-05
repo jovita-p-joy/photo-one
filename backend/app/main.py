@@ -7,9 +7,12 @@ from fastapi.responses import JSONResponse
 
 from app import database
 from app.config import get_settings
+from app.routers import admin as admin_router
 from app.routers import auth as auth_router
 from app.routers import files as files_router
+from app.routers import mock_pay as mock_pay_router
 from app.routers import orders as orders_router
+from app.routers import payments as payments_router
 from app.routers import photos as photos_router
 from app.routers import rules as rules_router
 from engine import rules
@@ -23,10 +26,11 @@ async def lifespan(app: FastAPI):
     # Copy them into the database (orders reference these rows). Skipped if Postgres is down,
     # so /health can still report the problem.
     if database.check_database():
-        from app.services.rules_sync import sync_rules
+        from app.services.rules_sync import refresh_cache, sync_rules
 
         with database.SessionLocal() as session:
             sync_rules(session)
+            refresh_cache(session)  # rules an admin edited: the database version wins
     yield
 
 
@@ -35,7 +39,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=[get_settings().frontend_origin],
     allow_credentials=True,  # the browser sends the session cookie on cross-origin calls
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "PUT"],  # PUT: admin edits (rules, settings)
     allow_headers=["Content-Type"],
 )
 
@@ -58,6 +62,9 @@ app.include_router(auth_router.router)
 app.include_router(orders_router.router)
 app.include_router(photos_router.router)
 app.include_router(files_router.router)
+app.include_router(payments_router.router)
+app.include_router(mock_pay_router.router)  # answers 404 unless PAYMENT_PROVIDER=mock
+app.include_router(admin_router.router)
 
 
 @app.get("/health")

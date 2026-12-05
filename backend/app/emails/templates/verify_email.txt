@@ -1,0 +1,7 @@
+Hello $name,
+
+Please confirm that this is your email address. Once it is confirmed, any orders you placed as a guest with this email will appear in your account.
+
+Confirm my email: $verify_url
+
+This link works for $hours hours. If you did not create an account, you can ignore this email.

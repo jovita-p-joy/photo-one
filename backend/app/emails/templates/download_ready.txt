@@ -1,0 +1,7 @@
+Hello,
+
+Your $document_name photo (order #$order_ref) is ready.
+
+Download your photo: $download_url
+
+This link works for $days days. After that, log in or open your order to download again.
