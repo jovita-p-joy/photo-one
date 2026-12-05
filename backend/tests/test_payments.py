@@ -297,6 +297,31 @@ def test_mock_pay_page_fail_button(client, db):
     assert status(order["id"]) == "payment_failed"
 
 
+def test_mock_pay_page_hides_buttons_once_finished(client, db):
+    paid = order_with_photo(client)
+    sid = session_of(checkout(client, paid["id"])["redirect_url"])
+    assert "<button" in client.get(f"/mock-pay/{sid}").text  # open: Pay / Fail shown
+    client.post(f"/mock-pay/{sid}", data={"outcome": "completed"})
+    page = client.get(f"/mock-pay/{sid}").text
+    assert "<button" not in page and "This payment is complete." in page
+    from app.config import get_settings
+    assert f"{get_settings().frontend_origin}/orders/{paid['id']}" in page  # link back to the order
+
+    failed = order_with_photo(client)
+    sid = session_of(checkout(client, failed["id"])["redirect_url"])
+    client.post(f"/mock-pay/{sid}", data={"outcome": "failed"})
+    page = client.get(f"/mock-pay/{sid}").text
+    assert "<button" not in page and "This payment failed." in page
+
+
+def test_mock_pay_page_keeps_buttons_for_a_replaced_session(client, db):
+    order = order_with_photo(client)
+    old = session_of(checkout(client, order["id"])["redirect_url"])
+    checkout(client, order["id"])  # replaces it (cancelled), but the old tab can still pay
+    page = client.get(f"/mock-pay/{old}").text
+    assert "<button" in page and "A newer checkout replaced this one." in page
+
+
 def test_mock_pay_page_absent_with_a_real_provider(client, db):
     set_provider(ZiinaProvider())
     assert client.get("/mock-pay/mock_x").status_code == 404

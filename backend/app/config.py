@@ -31,8 +31,9 @@ class Settings(BaseSettings):
     # so this can stay True in development too.
     cookie_secure: bool = True
     password_min_length: int = 8
-    # Browser origin of the Next.js app (CORS with cookies needs an exact origin, not "*").
-    frontend_origin: str = "http://localhost:3000"
+    # Browser origin of the frontend (CORS with cookies needs an exact origin, not "*"); also
+    # the base of the links in emails and of the mock pay page's "back to your order" link.
+    frontend_origin: str = "http://localhost:5173"
 
     # ---- Storage ----
     storage_dir: Path = BACKEND_DIR / "storage"

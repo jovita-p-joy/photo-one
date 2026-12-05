@@ -36,6 +36,18 @@ def _mock() -> MockProvider:
     return provider
 
 
+# Payment statuses with nothing left to do on this page (no Pay / Fail buttons).
+FINISHED = {
+    "completed": "This payment is complete.",
+    "failed": "This payment failed. Start a new checkout from your order to try again.",
+    "refunded": "This payment was refunded.",
+}
+
+
+def _back(order_id) -> str:
+    return f"{get_settings().frontend_origin.rstrip('/')}/orders/{order_id}"
+
+
 def _page(body: str) -> HTMLResponse:
     return HTMLResponse(f"<!DOCTYPE html><html><head><meta charset='utf-8'><title>Mock payment</title>"
                         f"</head><body><div style='{STYLE}'>{body}</div></body></html>",
@@ -53,11 +65,19 @@ def mock_pay_page(session_id: str) -> HTMLResponse:
         order = s.get(Order, payment.order_id)
         doc = s.get(DocumentRule, order.document_rule_id)
         sid = html.escape(session_id)
+        head = (f"<p style='color:#b45309;font-weight:bold'>TEST MODE: no real money</p>"
+                f"<h2>Pay AED {payment.amount_aed:.2f}</h2>"
+                f"<p>{html.escape(doc.name)} photo, order #{str(order.id)[:8].upper()}</p>"
+                f"<p style='color:#666'>Payment status: {payment.status}</p>")
+        if payment.status in FINISHED:
+            # Like a real hosted checkout: a finished payment cannot be paid or failed again.
+            return _page(head + f"<p>{FINISHED[payment.status]}</p>"
+                         f"<p><a href='{html.escape(_back(order.id))}'>Back to your order</a></p>")
+        note = ("<p style='color:#666;font-size:13px'>A newer checkout replaced this one. Paying "
+                "here still works (an old tab the customer kept open).</p>"
+                if payment.status == "cancelled" else "")
         return _page(
-            f"<p style='color:#b45309;font-weight:bold'>TEST MODE: no real money</p>"
-            f"<h2>Pay AED {payment.amount_aed:.2f}</h2>"
-            f"<p>{html.escape(doc.name)} photo, order #{str(order.id)[:8].upper()}</p>"
-            f"<p style='color:#666'>Payment status: {payment.status}</p>"
+            head + note +
             f"<form method='post' action='/mock-pay/{sid}' style='display:inline'>"
             f"<input type='hidden' name='outcome' value='completed'>"
             f"<button style='{BTN}background:#15803d'>Pay</button></form> "
@@ -84,7 +104,7 @@ def mock_pay_submit(session_id: str, outcome: str = Form(...)) -> HTMLResponse:
         except WebhookRejected as e:
             result = f"rejected: {e.detail}"
         status = s.get(Order, order_id).status
-    back = f"{get_settings().frontend_origin.rstrip('/')}/orders/{order_id}"
+    back = _back(order_id)
     return _page(f"<h2>{'Payment done' if outcome == 'completed' else 'Payment failed'}</h2>"
                  f"<p>Webhook result: <code>{html.escape(result)}</code></p>"
                  f"<p>Order status: <strong>{html.escape(status)}</strong></p>"
