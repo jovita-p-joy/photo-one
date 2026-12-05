@@ -10,7 +10,7 @@ export function FlowHeader({current, backHref, backLabel}: {current: number; bac
   return (
     <header className="sticky top-0 z-30 border-b border-ink/8 bg-canvas">
       <div className="mx-auto flex h-16 max-w-[1240px] items-center justify-between gap-4 px-5 md:px-8">
-        <a href="./index.html" className="display text-[22px] tracking-[0.06em]">
+        <a href="/" className="display text-[22px] tracking-[0.06em]">
           {brand.name}
         </a>
         <ol className="flex gap-1.5 max-lg:hidden" aria-label="Progress">

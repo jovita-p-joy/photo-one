@@ -16,7 +16,7 @@ export const nav: [label: string, href: string][] = [
 ];
 
 /** Starts the real flow: a separate page of the same site (country → camera → checks → download). */
-export const cta = {label: 'Start your photo', href: './start.html'};
+export const cta = {label: 'Start your photo', href: '/start.html'};
 
 type HeadlinePart = {t: string; i?: boolean};
 

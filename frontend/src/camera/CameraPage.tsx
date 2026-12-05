@@ -1,5 +1,10 @@
 import {useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode} from 'react';
+import {api, errorText} from '../api/client';
+import {pollPhoto} from '../api/poll';
+import type {Order, PhotoStatus} from '../api/types';
+import {precheck, uploadPhoto} from '../api/upload';
 import {FlowHeader, FlowStepLine} from '../flow/FlowHeader';
+import {readOrderId} from '../flow/order';
 import {readSelection, selectionQuery} from '../flow/selection';
 import {COUNTRIES} from '../start/documents';
 import {captureFrame, isHeic, photoFromFile, type Photo} from './capture';
@@ -11,14 +16,23 @@ import {CAMERA_ERROR_TEXT, useCamera} from './useCamera';
 import {useLiveGuide} from './useLiveGuide';
 
 /** intro: before the "Start camera" tap · live: camera on · review: photo taken or uploaded ·
- *  checking: placeholder until part 14 sends the photo to POST /api/photos */
+ *  checking: sending it (POST /api/photos) and waiting for the server's verdict */
 type Phase = 'intro' | 'live' | 'review' | 'checking';
 
+/** What "checking" is doing right now. */
+type Send =
+  | {stage: 'uploading'; progress: number}
+  | {stage: 'checking'; connectionLost: boolean}
+  | {stage: 'error'; message: string};
+
 const selection = readSelection();
+const orderId = readOrderId();
+const retakeMode = new URLSearchParams(location.search).has('retake');
 
 /**
  * Step 2 of the customer flow: guided camera (or upload).
- * The live guide runs entirely in the browser; nothing is uploaded on this page yet.
+ * The live guide runs entirely in the browser. "Use this photo" uploads it to the order and
+ * waits for the server's check, then opens the check page (step 3).
  */
 export function CameraPage() {
   const [phase, setPhase] = useState<Phase>('intro');
@@ -31,6 +45,9 @@ export function CameraPage() {
   const {videoRef, state: cam, start, stop} = useCamera();
   const fileRef = useRef<HTMLInputElement>(null);
   const reviewHeadingRef = useRef<HTMLHeadingElement>(null);
+  const [send, setSend] = useState<Send | null>(null);
+  const sendAbort = useRef<AbortController | null>(null);
+  const retakeReasons = useRetakeReasons();
 
   // Rules (API or built-in) and the face model load in the background while the intro shows.
   useEffect(() => {
@@ -94,6 +111,8 @@ export function CameraPage() {
     void start();
   }
   function retake() {
+    sendAbort.current?.abort();
+    setSend(null);
     setPhoto(null);
     if (photo?.source === 'upload') {
       setPhase('intro'); // what shows if the file picker is cancelled
@@ -103,9 +122,32 @@ export function CameraPage() {
   async function onFile(file: File | undefined) {
     if (!file) return;
     stop();
+    setSend(null);
     setPhoto(await photoFromFile(file));
     setPhase('review');
   }
+
+  // "Use this photo": upload (with progress), then poll until the worker has checked it.
+  async function sendPhoto() {
+    if (!photo || !orderId) return;
+    setPhase('checking');
+    const problem = await precheck(photo.blob);
+    if (problem) return setSend({stage: 'error', message: problem});
+    const ctrl = new AbortController();
+    sendAbort.current = ctrl;
+    setSend({stage: 'uploading', progress: 0});
+    try {
+      const up = await uploadPhoto(orderId, photo.blob, photo.name, (f) => setSend({stage: 'uploading', progress: f}), ctrl.signal);
+      setSend({stage: 'checking', connectionLost: false});
+      const result = await pollPhoto(up.photo_id, (n) => setSend({stage: 'checking', connectionLost: n.connectionLost}), ctrl.signal);
+      if (result.job?.status === 'failed') return setSend({stage: 'error', message: result.job.error ?? 'We could not check this photo. Please try again.'});
+      location.href = `/check.html?order=${orderId}&photo=${up.photo_id}`;
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') return;
+      setSend({stage: 'error', message: errorText(e)});
+    }
+  }
+  useEffect(() => () => sendAbort.current?.abort(), []);
 
   // ------------------------------------------------------------------ what the customer sees
   const instruction = !live
@@ -119,15 +161,15 @@ export function CameraPage() {
         : (ui.instruction ?? 'Perfect — hold still');
   const announced = useAnnounce(phase === 'live' ? (ui.countdown != null ? 'Taking photo, hold still' : instruction) : null);
 
-  if (!selection || rules === null) {
+  if (!selection || rules === null || !orderId) {
     return (
       <Shell>
         <Panel className="mx-auto mt-6 max-w-[520px] p-6 text-center">
           <h1 className="display text-[34px] leading-[1.05]">Choose your document first</h1>
           <p className="mt-2 text-[14.5px] text-ink/60">
-            {selection ? `We don't know the document “${selection.doc}”.` : 'Pick the country and document your photo is for — we size and check it to those rules.'}
+            {selection && rules === null ? `We don't know the document “${selection.doc}”.` : 'Pick the country and document your photo is for — we size and check it to those rules.'}
           </p>
-          <a href="./start.html" className="mt-5 inline-flex h-12 items-center rounded-full bg-ink px-6 text-[15px] font-semibold text-bone">
+          <a href="/start.html" className="mt-5 inline-flex h-12 items-center rounded-full bg-ink px-6 text-[15px] font-semibold text-bone">
             ← Choose a document
           </a>
         </Panel>
@@ -170,6 +212,7 @@ export function CameraPage() {
             <FlowStepLine current={1} className="shrink-0 whitespace-nowrap" />
             <p className="min-w-0 truncate text-[13px] font-medium text-ink/70 lg:hidden">{docName}</p>
           </div>
+          {retakeReasons.length > 0 && (phase === 'intro' || phase === 'live') && <RetakeBanner reasons={retakeReasons} />}
 
           <FitBox
             aspect={phase === 'review' || phase === 'checking' ? photoAspect(photo) : frame ? frame.w / frame.h : 3 / 4}
@@ -252,20 +295,17 @@ export function CameraPage() {
                 </Centered>
               )}
 
-              {(phase === 'review' || phase === 'checking') && photo && <PhotoView photo={photo} dim={phase === 'checking'} />}
-              {phase === 'checking' && (
+              {(phase === 'review' || phase === 'checking') && photo && <PhotoView photo={photo} dim={phase === 'checking' && send?.stage !== 'error'} />}
+              {phase === 'checking' && send && send.stage !== 'error' && (
                 <Centered>
-                  <div className="flex items-center gap-3 rounded-full bg-bone px-5 py-3 text-ink shadow-xl" role="status">
-                    <span className="size-5 animate-spin rounded-full border-[3px] border-paraiba border-t-transparent motion-reduce:animate-none" aria-hidden />
-                    <span className="text-[16px] font-semibold">Checking your photo…</span>
-                  </div>
+                  <SendStatus send={send} />
                 </Centered>
               )}
           </FitBox>
 
           {/* ---------------- controls: under the stage, or beside it on a phone in landscape ---------------- */}
           <div className="short-landscape:flex short-landscape:w-[190px] short-landscape:shrink-0 short-landscape:flex-col short-landscape:justify-center">
-            <a href="./start.html" className="hidden min-h-11 items-center text-[13.5px] font-medium text-ink/60 short-landscape:inline-flex">
+            <a href="/start.html" className="hidden min-h-11 items-center text-[13.5px] font-medium text-ink/60 short-landscape:inline-flex">
               ← Back
             </a>
             <Controls
@@ -274,7 +314,8 @@ export function CameraPage() {
             canShoot={live && !capturing && Boolean(frame)}
             onShoot={() => void takePhoto()}
             onRetake={retake}
-            onUse={() => setPhase('checking')}
+            onUse={() => void sendPhoto()}
+            send={send}
             photo={photo}
             upload={uploadButton('text-ink/70 underline underline-offset-4')}
             reviewHeadingRef={reviewHeadingRef}
@@ -295,7 +336,7 @@ export function CameraPage() {
                 <dd className="text-right">{docInfo.background}</dd>
               </dl>
             )}
-            <a href={`./start.html?${selectionQuery(selection)}`} className="mt-3 inline-flex min-h-11 items-center text-[13.5px] font-medium text-ink/60 hover:text-ink">
+            <a href={`/start.html?${selectionQuery(selection)}`} className="mt-3 inline-flex min-h-11 items-center text-[13.5px] font-medium text-ink/60 hover:text-ink">
               Change document
             </a>
           </Panel>
@@ -317,7 +358,7 @@ function Shell({children}: {children: ReactNode}) {
   return (
     <div className="flex h-svh flex-col bg-canvas text-ink">
       <div className="short-landscape:hidden">
-        <FlowHeader current={1} backHref="./start.html" backLabel="← Back" />
+        <FlowHeader current={1} backHref="/start.html" backLabel="← Back" />
       </div>
       <main className="mx-auto flex min-h-0 w-full max-w-[1240px] flex-1 flex-col px-3 pt-3 pb-3 sm:px-5 md:px-8 md:pt-5 md:pb-6 short-landscape:pt-2 short-landscape:pb-2">
         {children}
@@ -462,11 +503,12 @@ function Controls(props: {
   onShoot: () => void;
   onRetake: () => void;
   onUse: () => void;
+  send: Send | null;
   photo: Photo | null;
   upload: ReactNode;
   reviewHeadingRef: React.RefObject<HTMLHeadingElement | null>;
 }) {
-  const {phase, live, canShoot, onShoot, onRetake, onUse, photo, upload, reviewHeadingRef} = props;
+  const {phase, live, canShoot, onShoot, onRetake, onUse, send, photo, upload, reviewHeadingRef} = props;
   if (phase === 'review' && photo) {
     return (
       <div className="mt-3 flex flex-col items-center gap-2 short-landscape:mt-2">
@@ -484,12 +526,26 @@ function Controls(props: {
       </div>
     );
   }
-  if (phase === 'checking') {
+  if (phase === 'checking' && send?.stage === 'error' && photo) {
+    // Something went wrong sending or checking: say what, and offer both ways forward.
     return (
-      <p className="mt-3 text-center text-[13px] text-ink/55">
-        Your photo is kept on this page for now — sending it for checking is the next step we're building.
-      </p>
+      <div className="mt-3 flex flex-col items-center gap-2 short-landscape:mt-2">
+        <p role="alert" className="max-w-[460px] rounded-[14px] border border-amber-300/70 bg-amber-50 px-4 py-2.5 text-center text-[14px] leading-[1.45] text-amber-950">
+          {send.message}
+        </p>
+        <div className="flex w-full max-w-[460px] gap-2 short-landscape:flex-col">
+          <button type="button" onClick={onRetake} className="min-h-13 flex-1 rounded-full border border-ink/15 bg-bone/80 text-[15px] font-semibold hover:border-ink/30">
+            {photo.source === 'upload' ? 'Choose another' : 'Retake'}
+          </button>
+          <button type="button" onClick={onUse} className="min-h-13 flex-1 rounded-full bg-paraiba text-[15px] font-semibold text-ink hover:bg-pool">
+            Try again
+          </button>
+        </div>
+      </div>
     );
+  }
+  if (phase === 'checking') {
+    return <p className="mt-3 text-center text-[13px] text-ink/55">Please keep this page open — it only takes a few seconds.</p>;
   }
   // No shutter while the camera is off (error / paused): the card on the stage says what to do.
   if (phase !== 'live' || !live) return null;
@@ -531,4 +587,57 @@ function useAnnounce(text: string | null): string {
     return () => clearTimeout(t);
   }, [text]);
   return said;
+}
+
+/** Upload progress bar, then "Checking…" (with a note if the connection dropped while waiting). */
+function SendStatus({send}: {send: Exclude<Send, {stage: 'error'}>}) {
+  if (send.stage === 'uploading') {
+    const pct = Math.round(send.progress * 100);
+    return (
+      <div className="w-[min(300px,80vw)] rounded-[18px] bg-bone px-5 py-4 text-ink shadow-xl" role="status">
+        <p className="text-[16px] font-semibold">Sending your photo… {pct}%</p>
+        <div className="mt-2.5 h-2 overflow-hidden rounded-full bg-ink/10" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label="Upload progress">
+          <div className="h-full rounded-full bg-paraiba transition-[width] duration-200" style={{width: `${pct}%`}} />
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="max-w-[320px] rounded-[18px] bg-bone px-5 py-3 text-ink shadow-xl" role="status">
+      <p className="flex items-center gap-3 text-[16px] font-semibold">
+        <span className="size-5 shrink-0 animate-spin rounded-full border-[3px] border-paraiba border-t-transparent motion-reduce:animate-none" aria-hidden />
+        Checking your photo…
+      </p>
+      {send.connectionLost && <p className="mt-1.5 text-[13px] leading-[1.4] text-amber-800">Connection lost — still trying to reach our server…</p>}
+    </div>
+  );
+}
+
+/** ?retake=1 (from the check page): why the last photo failed, shown above the camera. */
+function useRetakeReasons(): string[] {
+  const [reasons, setReasons] = useState<string[]>([]);
+  useEffect(() => {
+    if (!retakeMode || !orderId) return;
+    api<Order>(`/api/orders/${orderId}`)
+      .then((o) => (o.latest_photo_id ? api<PhotoStatus>(`/api/photos/${o.latest_photo_id}`) : null))
+      .then((p) => setReasons((p?.report?.messages ?? []).filter((m) => m.level === 'fail').map((m) => m.message_for_user)))
+      .catch(() => undefined); // the banner is a help, not essential
+  }, []);
+  return reasons;
+}
+
+function RetakeBanner({reasons}: {reasons: string[]}) {
+  return (
+    <div role="alert" className="mb-2 rounded-[16px] border border-red-200 bg-red-50 px-4 py-2.5 text-red-950 short-landscape:hidden">
+      <p className="text-[14px] font-semibold">Let's fix these in the new photo:</p>
+      <ul className="mt-1 space-y-0.5 text-[13.5px] leading-[1.4]">
+        {reasons.map((r) => (
+          <li key={r} className="flex gap-2">
+            <span aria-hidden>✗</span>
+            {r}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
 }

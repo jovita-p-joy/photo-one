@@ -2,32 +2,66 @@ import {resolve} from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
 import basicSsl from '@vitejs/plugin-basic-ssl';
 import react from '@vitejs/plugin-react';
-import {defineConfig} from 'vite';
+import {defineConfig, type Connect, type Plugin} from 'vite';
+
+/** Where FastAPI listens (override with PHOTOONE_API=http://host:port). */
+const API = process.env.PHOTOONE_API ?? 'http://localhost:8000';
+
+/** Every page of the site: one HTML file + one React root each (no client-side router). */
+const PAGES = ['index', 'start', 'camera', 'check', 'pay', 'orders', 'verify-email', 'login', 'register', 'account'];
+
+/**
+ * Pretty URLs -> the HTML file that renders them. /orders/{id} and /verify-email are the
+ * links the backend puts in its emails, so they must work exactly as written. The page reads
+ * the id from location.pathname. The production web server does the same rewrites
+ * (docs/DECISIONS.md has the nginx block).
+ */
+function rewrite(url: string): string | null {
+  const [path, query = ''] = url.split('?');
+  const q = query ? `?${query}` : '';
+  if (/^\/orders\/[^/]+\/?$/.test(path)) return `/orders.html${q}`;
+  const name = path.replace(/^\/|\/$/g, '');
+  if (PAGES.includes(name) && name !== 'index') return `/${name}.html${q}`;
+  return null;
+}
+
+function prettyRoutes(): Plugin {
+  const mw: Connect.NextHandleFunction = (req, _res, next) => {
+    const to = req.url && rewrite(req.url);
+    if (to) req.url = to;
+    next();
+  };
+  return {
+    name: 'pretty-routes',
+    // Runs before Vite's own HTML handling, in `vite` (dev) and `vite preview` (the built site).
+    configureServer: (server) => void server.middlewares.use(mw),
+    configurePreviewServer: (server) => void server.middlewares.use(mw),
+  };
+}
 
 export default defineConfig(({mode}) => {
   // `npm run dev:phone` = `vite --host --mode phone`: HTTPS with a self-signed certificate, so a
   // phone on the same Wi-Fi may use the camera (browsers only allow it on HTTPS or localhost).
   const phone = mode === 'phone';
+  // The API is reached through this server: the page calls /api/... on its own origin, so there
+  // is no CORS or mixed-content problem, the session cookie is same-origin, and it also works
+  // from a phone (where "localhost" would be the phone itself). /mock-pay is the test payment
+  // page, also served by FastAPI. Production does the same on one domain.
+  // xfwd adds X-Forwarded-For: uvicorn trusts it from 127.0.0.1 (its default), so the API's
+  // per-IP rate limits see the real phone/laptop address, not the proxy's.
+  const target = {target: API, xfwd: true};
+  const proxy = {'/api': target, '/mock-pay': target};
   return {
-    // Relative base so the built site works from any folder or host path.
-    base: './',
-    plugins: [react(), tailwindcss(), phone && basicSsl()],
-    server: {
-      // The API is reached through the dev server: the page calls /api/... on its own origin, so
-      // there is no CORS or mixed-content (https page -> http API) problem, and it also works from
-      // a phone, where "localhost" would be the phone itself.
-      proxy: {'/api': 'http://localhost:8000'},
-    },
+    // Absolute base: pages at nested paths (/orders/abc) must still find /assets/... .
+    base: '/',
+    plugins: [prettyRoutes(), react(), tailwindcss(), phone && basicSsl()],
+    server: {proxy},
+    preview: {proxy},
     build: {
       // Frame sequence and media live in public/ and are served as-is.
       target: 'es2020',
-      // One site, several pages: the homepage and the steps of the customer flow.
       rollupOptions: {
-        input: {
-          main: resolve(__dirname, 'index.html'),
-          start: resolve(__dirname, 'start.html'),
-          camera: resolve(__dirname, 'camera.html'),
-        },
+        input: Object.fromEntries(PAGES.map((p) => [p === 'index' ? 'main' : p, resolve(__dirname, `${p}.html`)])),
       },
     },
   };
