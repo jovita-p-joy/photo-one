@@ -197,3 +197,78 @@ def test_settings_edit_is_validated_and_audited(admin, db):
     assert entry["admin_email"] == "admin@example.com"
     assert entry["before"]["max_redeem_pct"] == 50 and entry["after"]["max_redeem_pct"] == 30
     assert entry["created_at"]
+
+
+# ---- Part 16: dashboard stats, search, rule restore ----
+
+def test_stats_count_today_waiting_failed_and_paid(client, admin, db):
+    warn = create_order(client)
+    upload(client, warn["id"], jpeg_bytes())
+    process(fake_compute("warn"))
+    pay(client, warn["id"])  # paid WARN -> needs_review
+    failed = create_order(client)
+    upload(client, failed["id"], jpeg_bytes())
+    process(fake_compute("preview"))  # FAIL with outputs -> reupload_requested
+    create_order(client)  # a draft
+
+    s = admin.get("/api/admin/stats", params={"tz_offset_min": 240}).json()
+    assert s["orders_today"] == 3
+    assert s["waiting_review"] == 1
+    assert s["failed_photos"] == 1
+    paid = admin.get(f"/api/admin/orders/{warn['id']}").json()["payments"][0]["amount_aed"]
+    assert s["paid_today_aed"] == s["paid_total_aed"] == paid
+    # the dashboard's "failed photos" link
+    r = admin.get("/api/admin/orders", params={"verdict": "fail", "status": "reupload_requested"}).json()
+    assert [i["id"] for i in r["items"]] == [failed["id"]]
+
+
+def test_local_day_boundaries_follow_the_offset(client, admin, db):
+    """An order made at 22:00 UTC is 'tomorrow' in Dubai (UTC+4) but 'today' in UTC."""
+    from datetime import datetime, timezone
+    from app.models import Order
+    order = create_order(client)
+    with SessionLocal() as s:
+        s.get(Order, order["id"]).created_at = datetime(2026, 3, 10, 22, 0, tzinfo=timezone.utc)
+        s.commit()
+
+    def count(day: str, offset: int) -> int:
+        return admin.get("/api/admin/orders", params={"date_from": day, "date_to": day,
+                                                      "tz_offset_min": offset}).json()["total"]
+    assert count("2026-03-10", 0) == 1 and count("2026-03-11", 0) == 0
+    assert count("2026-03-11", 240) == 1 and count("2026-03-10", 240) == 0
+    assert admin.get("/api/admin/stats", params={"tz_offset_min": 99999}).status_code == 422
+
+
+def test_search_by_email_part_or_order_id_start(client, make_client, admin, db):
+    mine = create_order(client, email="Amira.K@Example.com")
+    other = create_order(make_client(), email="someone@else.org")
+
+    def ids(q: str) -> list[str]:
+        return [i["id"] for i in admin.get("/api/admin/orders", params={"q": q}).json()["items"]]
+    assert ids("amira.k@") == [mine["id"]]           # case-insensitive part of the email
+    assert ids(mine["id"][:8].upper()) == [mine["id"]]  # the start of the id, as copied
+    assert ids(other["id"]) == [other["id"]]
+    assert ids("%") == [] and ids("_") == []           # wildcards are matched literally
+    assert ids("nobody") == []
+
+
+def test_rule_restore_saves_a_new_version(admin, restore_rule):
+    slug = restore_rule
+    start = admin.get(f"/api/admin/documents/{slug}").json()
+    v0 = start["current_version"]
+    rule = dict(start["rule"], recency_months=start["rule"]["recency_months"] + 2)
+    assert admin.put(f"/api/admin/documents/{slug}", json={"rule": rule, "change_note": "bump"}).status_code == 200
+
+    r = admin.post(f"/api/admin/documents/{slug}/restore", json={"version": v0})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"slug": slug, "current_version": v0 + 2, "changed": ["recency_months"]}
+    after = admin.get(f"/api/admin/documents/{slug}").json()
+    assert after["rule"] == start["rule"]
+    assert after["versions"][0]["change_note"] == f"Restored version {v0}"
+    assert rules.get_document(slug).recency_months == start["rule"]["recency_months"]
+    log = admin.get("/api/admin/audit", params={"target_type": "document", "target_id": slug}).json()
+    assert log[0]["action"] == "document.restore" and log[0]["after"]["version"] == v0 + 2
+
+    # restoring what is already current changes nothing; unknown versions are 404
+    assert admin.post(f"/api/admin/documents/{slug}/restore", json={"version": v0}).status_code == 400
+    assert admin.post(f"/api/admin/documents/{slug}/restore", json={"version": 9999}).status_code == 404

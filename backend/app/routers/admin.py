@@ -7,6 +7,7 @@
     documents         rules: list, view with versions, edit (validated, new version, cache refreshed)
     settings          prices, points, review policy
     audit             every action above, with who / when / before / after
+    stats             dashboard counts for the admin's local "today"
 """
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import exists, func, or_, select
+from sqlalchemy import String, cast, exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.database import get_session
@@ -94,26 +95,71 @@ def review_queue(session: Session = Depends(get_session)) -> OrderList:
     return OrderList(total=len(items), items=items)
 
 
+# The browser sends its offset from UTC in minutes (Dubai = 240), so "today" and the date
+# filters mean the admin's own calendar days. An offset instead of a zone name: zoneinfo needs
+# the extra tzdata package on Windows, and an admin page only needs "this day where I am".
+TzOffset = Query(0, ge=-14 * 60, le=14 * 60, description="minutes east of UTC")
+
+
+def _day_start(day: date, tz_offset_min: int) -> datetime:
+    """UTC instant of local midnight at the start of `day`."""
+    return datetime.combine(day, time.min, timezone(timedelta(minutes=tz_offset_min))).astimezone(timezone.utc)
+
+
 @router.get("/orders", response_model=OrderList)
-def list_orders(status: str | None = None, document: str | None = None,
+def list_orders(status: str | None = None, document: str | None = None, verdict: str | None = None,
                 date_from: date | None = None, date_to: date | None = None, needs_refund: bool | None = None,
+                q: str | None = Query(None, max_length=200), tz_offset_min: int = TzOffset,
                 limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
                 session: Session = Depends(get_session)) -> OrderList:
-    """Newest first. date_from / date_to are inclusive days (UTC) on the creation date."""
-    q = _base_query()
+    """Newest first. date_from / date_to are inclusive local days (tz_offset_min; UTC by default)
+    on the creation date. q: part of the customer's email, or the start of the order id."""
+    q_ = _base_query()
     if status:
-        q = q.where(Order.status == status)
+        q_ = q_.where(Order.status == status)
     if document:
-        q = q.where(DocumentRule.slug == document)
+        q_ = q_.where(DocumentRule.slug == document)
+    if verdict:
+        q_ = q_.where(Order.verdict == verdict)
     if needs_refund is not None:
-        q = q.where(NEEDS_REFUND if needs_refund else ~NEEDS_REFUND)
+        q_ = q_.where(NEEDS_REFUND if needs_refund else ~NEEDS_REFUND)
     if date_from:
-        q = q.where(Order.created_at >= datetime.combine(date_from, time.min, timezone.utc))
+        q_ = q_.where(Order.created_at >= _day_start(date_from, tz_offset_min))
     if date_to:
-        q = q.where(Order.created_at < datetime.combine(date_to + timedelta(days=1), time.min, timezone.utc))
-    total = session.scalar(select(func.count()).select_from(q.subquery()))
-    items = _rows(session, q.order_by(Order.created_at.desc()).limit(limit).offset(offset))
+        q_ = q_.where(Order.created_at < _day_start(date_to + timedelta(days=1), tz_offset_min))
+    if q and q.strip():
+        # escape LIKE wildcards so "a_b" or "50%" are matched literally
+        term = q.strip().lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        q_ = q_.where(or_(func.lower(User.email).like(f"%{term}%", escape="\\"),
+                          cast(Order.id, String).like(f"{term}%", escape="\\")))
+    total = session.scalar(select(func.count()).select_from(q_.subquery()))
+    items = _rows(session, q_.order_by(Order.created_at.desc()).limit(limit).offset(offset))
     return OrderList(total=total, items=items)
+
+
+# ------------------------------------------------------------------ dashboard
+
+@router.get("/stats")
+def stats(tz_offset_min: int = TzOffset, session: Session = Depends(get_session)) -> dict:
+    """Dashboard numbers. "Today" is the admin's local day (tz_offset_min)."""
+    local_now = order_flow.now().astimezone(timezone(timedelta(minutes=tz_offset_min)))
+    day = local_now.date()
+    start, end = _day_start(day, tz_offset_min), _day_start(day + timedelta(days=1), tz_offset_min)
+    orders_today = session.scalar(select(func.count(Order.id))
+                                  .where(Order.created_at >= start, Order.created_at < end))
+    waiting = session.scalar(select(func.count(Order.id))
+                             .where(or_(Order.status == "needs_review", NEEDS_REFUND)))
+    # FAIL photos still waiting for a retake (an admin may override some of them)
+    failed = session.scalar(select(func.count(Order.id))
+                            .where(Order.verdict == "fail", Order.status == "reupload_requested"))
+    # Money actually kept: completed payments applied to their order (not the ones to refund).
+    kept = (select(func.coalesce(func.sum(Payment.amount_aed), 0))
+            .join(Order, Order.id == Payment.order_id)
+            .where(Payment.status == "completed", Payment.needs_refund.is_(False)))
+    paid_total = session.scalar(kept)
+    paid_today = session.scalar(kept.where(Order.paid_at >= start, Order.paid_at < end))
+    return {"day": day, "orders_today": orders_today, "waiting_review": waiting, "failed_photos": failed,
+            "paid_today_aed": str(paid_today), "paid_total_aed": str(paid_total)}
 
 
 # ------------------------------------------------------------------ orders: detail
@@ -359,18 +405,8 @@ class RuleEditIn(BaseModel):
     change_note: str = Field(min_length=3, max_length=500)
 
 
-@router.put("/documents/{slug}")
-def edit_document(slug: str, body: RuleEditIn, session: Session = Depends(get_session),
-                  admin: User = Depends(require_admin)) -> dict:
-    """Validate against the rule schema (engine.rules.Document, strict), save as a new version,
-    refresh the in-memory rules. Orders already made keep their own rule_version."""
-    row = _doc_or_404(session, slug, lock=True)
-    try:
-        doc = Document.model_validate(body.rule)
-    except ValidationError as e:
-        raise HTTPException(422, [{"loc": list(err["loc"]), "msg": err["msg"]} for err in e.errors()])
-    if doc.slug != slug:
-        raise HTTPException(422, "The rule's slug must stay the same.")
+def _save_rule(session: Session, row: DocumentRule, doc: Document, admin: User, note: str, action: str) -> dict:
+    """Store `doc` as the next version of `row`, audit it, refresh the cache. Shared by edit and restore."""
     data = rule_json(doc)
     if data == row.rule:
         raise HTTPException(400, "Nothing changed.")
@@ -381,14 +417,54 @@ def edit_document(slug: str, body: RuleEditIn, session: Session = Depends(get_se
     row.needs_confirmation = bool(doc.to_confirm)
     row.updated_by, row.updated_at = admin.id, order_flow.now()
     session.add(DocumentRuleVersion(document_rule_id=row.id, version=row.current_version, rule=data,
-                                    changed_by=admin.id, change_note=body.change_note))
+                                    changed_by=admin.id, change_note=note))
     after = {"version": row.current_version, "changed": {k: data.get(k) for k in changed}}
-    audit(session, admin, "document.edit", "document", slug, before, after, body.change_note)
+    audit(session, admin, action, "document", row.slug, before, after, note)
     session.commit()
     # This process's cache now; other API processes pick it up at their next start-up
     # (rules_sync.refresh_cache). The worker always reads the order's version from the DB.
     rules.set_document(doc)
-    return {"slug": slug, "current_version": row.current_version, "changed": changed}
+    return {"slug": row.slug, "current_version": row.current_version, "changed": changed}
+
+
+def _validate_rule(raw: dict, slug: str) -> Document:
+    try:
+        doc = Document.model_validate(raw)
+    except ValidationError as e:
+        raise HTTPException(422, [{"loc": list(err["loc"]), "msg": err["msg"]} for err in e.errors()])
+    if doc.slug != slug:
+        raise HTTPException(422, "The rule's slug must stay the same.")
+    return doc
+
+
+@router.put("/documents/{slug}")
+def edit_document(slug: str, body: RuleEditIn, session: Session = Depends(get_session),
+                  admin: User = Depends(require_admin)) -> dict:
+    """Validate against the rule schema (engine.rules.Document, strict), save as a new version,
+    refresh the in-memory rules. Orders already made keep their own rule_version."""
+    row = _doc_or_404(session, slug, lock=True)
+    doc = _validate_rule(body.rule, slug)
+    return _save_rule(session, row, doc, admin, body.change_note, "document.edit")
+
+
+class RestoreIn(BaseModel):
+    version: int = Field(ge=1)
+    change_note: str = Field("", max_length=500)
+
+
+@router.post("/documents/{slug}/restore")
+def restore_document(slug: str, body: RestoreIn, session: Session = Depends(get_session),
+                     admin: User = Depends(require_admin)) -> dict:
+    """Bring back an older version's rule. It is saved as a NEW version (history is never
+    rewritten), and must still pass today's schema."""
+    row = _doc_or_404(session, slug, lock=True)
+    old = session.scalar(select(DocumentRuleVersion).where(DocumentRuleVersion.document_rule_id == row.id,
+                                                           DocumentRuleVersion.version == body.version))
+    if old is None:
+        raise HTTPException(404, f"There is no version {body.version}.")
+    doc = _validate_rule(old.rule, slug)
+    note = body.change_note.strip() or f"Restored version {body.version}"
+    return _save_rule(session, row, doc, admin, note, "document.restore")
 
 
 # ------------------------------------------------------------------ settings
