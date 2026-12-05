@@ -164,7 +164,11 @@ body {
   from { transform: scaleX(0); }
 }
 
+/* A phone held sideways: little height, so the camera page puts its buttons beside the camera. */
+@custom-variant short-landscape (@media (orientation: landscape) and (max-height: 540px));
+
 @media (prefers-reduced-motion: reduce) {
   .grain { animation: none; }
+  .bump { animation: none; }
   [data-reveal] { transition: none; opacity: 1; transform: none; filter: none; }
 }

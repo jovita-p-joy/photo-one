@@ -1,0 +1,513 @@
+import {useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode} from 'react';
+import {FlowHeader, FlowStepLine} from '../flow/FlowHeader';
+import {readSelection, selectionQuery} from '../flow/selection';
+import {COUNTRIES} from '../start/documents';
+import {captureFrame, isHeic, photoFromFile, type Photo} from './capture';
+import {LIVE} from './config';
+import {FaceTracker} from './faceTracker';
+import {GuideOverlay} from './GuideOverlay';
+import {loadRules, type GuideRules} from './rules';
+import {CAMERA_ERROR_TEXT, useCamera} from './useCamera';
+import {useLiveGuide} from './useLiveGuide';
+
+/** intro: before the "Start camera" tap · live: camera on · review: photo taken or uploaded ·
+ *  checking: placeholder until part 14 sends the photo to POST /api/photos */
+type Phase = 'intro' | 'live' | 'review' | 'checking';
+
+const selection = readSelection();
+
+/**
+ * Step 2 of the customer flow: guided camera (or upload).
+ * The live guide runs entirely in the browser; nothing is uploaded on this page yet.
+ */
+export function CameraPage() {
+  const [phase, setPhase] = useState<Phase>('intro');
+  const [rules, setRules] = useState<GuideRules | null | 'loading'>(selection ? 'loading' : null);
+  const [tracker, setTracker] = useState<FaceTracker | null>(null);
+  const [trackerFailed, setTrackerFailed] = useState(false);
+  const [photo, setPhoto] = useState<Photo | null>(null);
+  const [frame, setFrame] = useState<{w: number; h: number} | null>(null);
+  const [capturing, setCapturing] = useState(false);
+  const {videoRef, state: cam, start, stop} = useCamera();
+  const fileRef = useRef<HTMLInputElement>(null);
+  const reviewHeadingRef = useRef<HTMLHeadingElement>(null);
+
+  // Rules (API or built-in) and the face model load in the background while the intro shows.
+  useEffect(() => {
+    if (!selection) return;
+    loadRules(selection.doc, selection.subject).then(setRules);
+  }, []);
+  useEffect(() => {
+    let alive = true;
+    let made: FaceTracker | null = null;
+    FaceTracker.create()
+      .then((t) => (alive ? setTracker((made = t)) : t.close()))
+      .catch(() => alive && setTrackerFailed(true));
+    return () => {
+      alive = false;
+      made?.close();
+    };
+  }, []);
+
+  // Camera frame size: known once the video has its first frame; changes when a phone rotates.
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    const update = () => v.videoWidth && setFrame((f) => (f?.w === v.videoWidth && f?.h === v.videoHeight ? f : {w: v.videoWidth, h: v.videoHeight}));
+    v.addEventListener('loadedmetadata', update);
+    v.addEventListener('resize', update);
+    return () => {
+      v.removeEventListener('loadedmetadata', update);
+      v.removeEventListener('resize', update);
+    };
+  }, [videoRef]);
+
+  const docRules = rules === 'loading' ? null : rules;
+  const live = phase === 'live' && cam.status === 'live';
+
+  const takePhoto = useCallback(async () => {
+    const v = videoRef.current;
+    if (!v || !v.videoWidth || capturing) return;
+    setCapturing(true);
+    try {
+      const p = await captureFrame(v);
+      stop();
+      setPhoto(p);
+      setPhase('review');
+    } finally {
+      setCapturing(false);
+    }
+  }, [videoRef, stop, capturing]);
+
+  const {ui, guide} = useLiveGuide({active: live, tracker, rules: docRules, videoRef, frame, onAutoCapture: takePhoto});
+
+  // After a capture/upload, move focus to the review heading (screen readers land there).
+  useEffect(() => {
+    if (phase === 'review') reviewHeadingRef.current?.focus();
+  }, [phase]);
+
+  // Drop the old photo's object URL when it is replaced.
+  useEffect(() => () => void (photo && URL.revokeObjectURL(photo.url)), [photo]);
+
+  function startCamera() {
+    setPhase('live');
+    void start();
+  }
+  function retake() {
+    setPhoto(null);
+    if (photo?.source === 'upload') {
+      setPhase('intro'); // what shows if the file picker is cancelled
+      fileRef.current?.click();
+    } else startCamera();
+  }
+  async function onFile(file: File | undefined) {
+    if (!file) return;
+    stop();
+    setPhoto(await photoFromFile(file));
+    setPhase('review');
+  }
+
+  // ------------------------------------------------------------------ what the customer sees
+  const instruction = !live
+    ? null
+    : trackerFailed || !tracker
+      ? trackerFailed
+        ? 'Line up your face with the oval and press the round button'
+        : 'Getting the face guide ready…'
+      : ui.countdown != null
+        ? 'Hold still…'
+        : (ui.instruction ?? 'Perfect — hold still');
+  const announced = useAnnounce(phase === 'live' ? (ui.countdown != null ? 'Taking photo, hold still' : instruction) : null);
+
+  if (!selection || rules === null) {
+    return (
+      <Shell>
+        <Panel className="mx-auto mt-6 max-w-[520px] p-6 text-center">
+          <h1 className="display text-[34px] leading-[1.05]">Choose your document first</h1>
+          <p className="mt-2 text-[14.5px] text-ink/60">
+            {selection ? `We don't know the document “${selection.doc}”.` : 'Pick the country and document your photo is for — we size and check it to those rules.'}
+          </p>
+          <a href="./start.html" className="mt-5 inline-flex h-12 items-center rounded-full bg-ink px-6 text-[15px] font-semibold text-bone">
+            ← Choose a document
+          </a>
+        </Panel>
+      </Shell>
+    );
+  }
+
+  const docInfo = COUNTRIES.flatMap((c) => c.docs).find((d) => d.slug === selection.doc);
+  const docName = docRules?.name ?? docInfo?.name ?? selection.doc;
+  const uploadButton = (cls = '') => (
+    <button type="button" onClick={() => fileRef.current?.click()} className={`min-h-12 rounded-full px-5 text-[14.5px] font-semibold ${cls}`}>
+      Upload a photo instead
+    </button>
+  );
+
+  return (
+    <Shell>
+      {/* Hidden file input shared by every "upload" button. accept includes HEIC (iPhone). */}
+      <input
+        ref={fileRef}
+        type="file"
+        accept="image/*,.heic,.heif"
+        className="sr-only"
+        tabIndex={-1}
+        aria-hidden
+        onChange={(e) => {
+          void onFile(e.target.files?.[0]);
+          e.target.value = ''; // so choosing the same file again still fires
+        }}
+      />
+      {/* Screen readers: the current instruction, announced once it has settled. */}
+      <p className="sr-only" aria-live="polite" aria-atomic>
+        {announced}
+      </p>
+
+      <div className="flex min-h-0 flex-1 flex-col gap-3 lg:grid lg:grid-cols-[minmax(0,1fr)_330px] lg:gap-6 short-landscape:flex-row">
+        {/* ---------------- stage: camera / review / checking ---------------- */}
+        <section className="flex min-h-0 flex-1 flex-col short-landscape:flex-row short-landscape:gap-3" aria-label="Camera">
+          <div className="mb-2 flex items-baseline justify-between gap-3 short-landscape:hidden">
+            <FlowStepLine current={1} />
+            <p className="truncate text-[13px] font-medium text-ink/70 lg:hidden">{docName}</p>
+          </div>
+
+          <Panel className="relative flex min-h-[260px] flex-1 flex-col overflow-hidden p-2 sm:p-3">
+            <FitBox aspect={phase === 'review' || phase === 'checking' ? photoAspect(photo) : frame ? frame.w / frame.h : 3 / 4}>
+              {/* The video is always in the page (the camera needs the element before it starts). */}
+              <video
+                ref={videoRef}
+                playsInline
+                muted
+                autoPlay
+                className={`absolute inset-0 h-full w-full -scale-x-100 rounded-[14px] bg-ink object-cover ${live ? '' : 'invisible'}`}
+              />
+              {live && guide && (
+                <div className="absolute inset-0 -scale-x-100">
+                  <GuideOverlay guide={guide} tone={ui.ready ? 'ready' : 'neutral'} />
+                </div>
+              )}
+              {live && (
+                <>
+                  <p
+                    className={`absolute top-3 left-1/2 max-w-[92%] -translate-x-1/2 rounded-full px-4 py-2 text-center text-[15px] leading-snug font-semibold shadow-lg backdrop-blur-md transition-colors sm:text-[17px] ${
+                      ui.ready ? 'bg-paraiba text-ink' : 'bg-bone/90 text-ink'
+                    }`}
+                    aria-hidden
+                  >
+                    {instruction}
+                  </p>
+                  {ui.countdown != null && guide && (
+                    <span
+                      key={ui.countdown}
+                      className="display bump absolute text-[min(26vw,140px)] text-white drop-shadow-[0_2px_12px_rgb(0_0_0/0.45)]"
+                      style={{left: '50%', top: `${(guide.oval.cy / guide.frameH) * 100}%`, translate: '-50% -50%'}}
+                      aria-hidden
+                    >
+                      {ui.countdown}
+                    </span>
+                  )}
+                  {docRules?.source === 'builtin' && (
+                    <p className="absolute bottom-2 left-2 rounded-full bg-ink/60 px-2.5 py-1 text-[11px] text-bone/85">Using built-in rules (server offline)</p>
+                  )}
+                  {cam.status === 'live' && <DebugPanel checks={ui.checks} />}
+                </>
+              )}
+
+              {phase === 'live' && cam.status === 'starting' && <Centered>Starting the camera…</Centered>}
+
+              {phase === 'intro' && (
+                <Centered>
+                  <IntroCard docName={docName} tips={docRules?.tips ?? []} onStart={startCamera} upload={uploadButton('mt-1 text-ink/70 underline-offset-4 hover:underline')} />
+                </Centered>
+              )}
+
+              {(phase === 'live' || phase === 'intro') && cam.status === 'error' && (
+                <Centered>
+                  <div className="max-w-[420px] rounded-[18px] bg-bone p-5 text-center shadow-xl" role="alert">
+                    <h2 className="display text-[28px] leading-[1.05]">{CAMERA_ERROR_TEXT[cam.error].title}</h2>
+                    <p className="mt-2 text-[14px] leading-[1.5] text-ink/65">{CAMERA_ERROR_TEXT[cam.error].body}</p>
+                    <div className="mt-4 flex flex-wrap justify-center gap-2">
+                      {cam.error !== 'insecure' && cam.error !== 'no-camera' && (
+                        <button type="button" onClick={startCamera} className="min-h-12 rounded-full bg-ink px-5 text-[14.5px] font-semibold text-bone">
+                          Try again
+                        </button>
+                      )}
+                      {uploadButton('bg-paraiba text-ink')}
+                    </div>
+                  </div>
+                </Centered>
+              )}
+
+              {/* Camera stopped because the page was hidden (phone locked, app switched). */}
+              {phase === 'live' && cam.status === 'idle' && (
+                <Centered>
+                  <button type="button" onClick={startCamera} className="min-h-12 rounded-full bg-bone px-6 text-[15px] font-semibold text-ink shadow-xl">
+                    Resume camera
+                  </button>
+                </Centered>
+              )}
+
+              {(phase === 'review' || phase === 'checking') && photo && <PhotoView photo={photo} dim={phase === 'checking'} />}
+              {phase === 'checking' && (
+                <Centered>
+                  <div className="flex items-center gap-3 rounded-full bg-bone px-5 py-3 shadow-xl" role="status">
+                    <span className="size-5 animate-spin rounded-full border-[3px] border-paraiba border-t-transparent motion-reduce:animate-none" aria-hidden />
+                    <span className="text-[16px] font-semibold">Checking your photo…</span>
+                  </div>
+                </Centered>
+              )}
+            </FitBox>
+          </Panel>
+
+          {/* ---------------- controls: under the stage, or beside it on a phone in landscape ---------------- */}
+          <div className="short-landscape:flex short-landscape:w-[190px] short-landscape:shrink-0 short-landscape:flex-col short-landscape:justify-center">
+            <a href="./start.html" className="hidden min-h-11 items-center text-[13.5px] font-medium text-ink/60 short-landscape:inline-flex">
+              ← Back
+            </a>
+            <Controls
+            phase={phase}
+            live={live}
+            canShoot={live && !capturing && Boolean(frame)}
+            onShoot={() => void takePhoto()}
+            onRetake={retake}
+            onUse={() => setPhase('checking')}
+            photo={photo}
+            upload={uploadButton('border border-ink/15 bg-bone/70 text-ink hover:border-ink/30')}
+            reviewHeadingRef={reviewHeadingRef}
+            />
+          </div>
+        </section>
+
+        {/* ---------------- side panel: document + tips (laptop; below on phones) ---------------- */}
+        <aside className="flex flex-col gap-3 max-lg:hidden">
+          <Panel className="p-5">
+            <p className="text-[11.5px] font-semibold tracking-[0.08em] text-paraiba-deep uppercase">Your photo</p>
+            <p className="display mt-1 text-[26px] leading-tight">{docName}</p>
+            {docInfo && (
+              <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-[13.5px]">
+                <dt className="text-ink/50">Size</dt>
+                <dd className="text-right">{docInfo.size}</dd>
+                <dt className="text-ink/50">Background</dt>
+                <dd className="text-right">{docInfo.background}</dd>
+              </dl>
+            )}
+            <a href={`./start.html?${selectionQuery(selection)}`} className="mt-3 inline-flex min-h-11 items-center text-[13.5px] font-medium text-ink/60 hover:text-ink">
+              Change document
+            </a>
+          </Panel>
+          <Panel className="p-5">
+            <p className="text-[11.5px] font-semibold tracking-[0.08em] text-ink/45 uppercase">For a photo that passes</p>
+            <Tips tips={docRules?.tips ?? []} />
+          </Panel>
+          {phase !== 'checking' && uploadButton('border border-ink/15 bg-bone/70 text-ink hover:border-ink/30')}
+        </aside>
+      </div>
+    </Shell>
+  );
+}
+
+// ------------------------------------------------------------------ pieces
+
+/** Page frame: header + a main area exactly one screen high (the camera never scrolls away). */
+function Shell({children}: {children: ReactNode}) {
+  return (
+    <div className="flex h-svh flex-col bg-canvas text-ink">
+      <div className="short-landscape:hidden">
+        <FlowHeader current={1} backHref="./start.html" backLabel="← Back" />
+      </div>
+      <main className="mx-auto flex min-h-0 w-full max-w-[1240px] flex-1 flex-col px-3 pt-3 pb-3 sm:px-5 md:px-8 md:pt-5 md:pb-6 short-landscape:pt-2 short-landscape:pb-2">
+        {children}
+      </main>
+    </div>
+  );
+}
+
+/** White glass panel, same family as the start page's cards. */
+function Panel({children, className = ''}: {children: ReactNode; className?: string}) {
+  return <div className={`rounded-[22px] border border-white/70 bg-bone/70 shadow-[0_10px_40px_-20px_rgb(14_23_38/0.35)] backdrop-blur-xl ${className}`}>{children}</div>;
+}
+
+function Centered({children}: {children: ReactNode}) {
+  return <div className="absolute inset-0 grid place-items-center overflow-auto p-3 text-[15px] font-medium text-bone">{children}</div>;
+}
+
+/**
+ * A box with the given aspect ratio, as large as fits in its parent (like object-fit: contain).
+ * Measured in JS: CSS aspect-ratio alone cannot shrink to fit both width AND height.
+ * The camera video inside uses the frame's own aspect, so what you see is exactly what is
+ * captured and the guide lines up with it.
+ */
+function FitBox({aspect, children}: {aspect: number; children: ReactNode}) {
+  const outer = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState<{w: number; h: number} | null>(null);
+  useLayoutEffect(() => {
+    const el = outer.current!;
+    const fit = () => {
+      const W = el.clientWidth;
+      const H = el.clientHeight;
+      const w = Math.min(W, H * aspect);
+      setSize({w: Math.floor(w), h: Math.floor(w / aspect)});
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [aspect]);
+  return (
+    <div ref={outer} className="relative grid min-h-0 flex-1 place-items-center">
+      <div className="relative overflow-hidden rounded-[14px] bg-ink/90" style={size ? {width: size.w, height: size.h} : {width: '100%', height: '100%'}}>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function photoAspect(photo: Photo | null): number {
+  return photo?.width && photo.height ? photo.width / photo.height : 3 / 4;
+}
+
+function PhotoView({photo, dim}: {photo: Photo; dim: boolean}) {
+  const [broken, setBroken] = useState(false);
+  if (broken || (photo.width == null && isHeicName(photo.name))) {
+    // HEIC on a browser that cannot show it (e.g. Chrome on Windows). The server reads HEIC.
+    return (
+      <div className="absolute inset-0 grid place-items-center p-6 text-center text-bone">
+        <div>
+          <p className="display text-[30px]">{photo.name}</p>
+          <p className="mt-2 text-[14px] text-bone/70">
+            {(photo.blob.size / 1e6).toFixed(1)} MB · HEIC photo — preview isn't available in this browser; we'll check it on our server.
+          </p>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <img
+      src={photo.url}
+      alt={photo.source === 'camera' ? 'The photo you just took' : 'The photo you chose'}
+      onError={() => setBroken(true)}
+      className={`absolute inset-0 h-full w-full object-contain transition-opacity ${dim ? 'opacity-50' : ''}`}
+    />
+  );
+}
+const isHeicName = (name: string) => isHeic({name, type: ''} as File);
+
+function IntroCard({docName, tips, onStart, upload}: {docName: string; tips: string[]; onStart: () => void; upload: ReactNode}) {
+  return (
+    <div className="w-full max-w-[440px] rounded-[20px] bg-bone p-5 text-ink shadow-xl sm:p-6">
+      <h1 className="display text-[clamp(30px,7vw,40px)] leading-[1.02]">
+        Take your <em className="text-paraiba-deep">photo</em>
+      </h1>
+      <p className="mt-1.5 text-[14px] text-ink/60">For your {docName}. We'll guide you live — the photo is taken automatically when everything is right.</p>
+      <ul className="mt-3 space-y-1.5 text-[13.5px] leading-[1.4] text-ink/75">
+        <li className="flex gap-2">
+          <span className="text-paraiba" aria-hidden>✓</span>Face a window or lamp — light on your face, not behind you
+        </li>
+        <li className="flex gap-2">
+          <span className="text-paraiba" aria-hidden>✓</span>Plain wall behind you, phone at eye level, an arm's length away
+        </li>
+        {tips.slice(0, 2).map((t) => (
+          <li key={t} className="flex gap-2">
+            <span className="text-paraiba" aria-hidden>✓</span>
+            {t}
+          </li>
+        ))}
+      </ul>
+      <button type="button" onClick={onStart} className="mt-4 h-14 w-full rounded-full bg-ink text-[16px] font-semibold text-bone transition-colors hover:bg-ink-3">
+        Start camera
+      </button>
+      <div className="mt-1 text-center">{upload}</div>
+      <p className="mt-1 text-center text-[12px] text-ink/45">Your camera is used only on this page; nothing is sent until you choose a photo.</p>
+    </div>
+  );
+}
+
+function Tips({tips}: {tips: string[]}) {
+  const all = ['Face a window or lamp; no light behind you', 'Plain, light wall behind you', 'Neutral face, mouth closed, look straight at the camera', ...tips];
+  return (
+    <ul className="mt-2 space-y-1.5">
+      {all.slice(0, 6).map((t) => (
+        <li key={t} className="flex gap-2 text-[13px] leading-[1.4] text-ink/75">
+          <span className="text-paraiba" aria-hidden>✓</span>
+          {t}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Controls(props: {
+  phase: Phase;
+  live: boolean;
+  canShoot: boolean;
+  onShoot: () => void;
+  onRetake: () => void;
+  onUse: () => void;
+  photo: Photo | null;
+  upload: ReactNode;
+  reviewHeadingRef: React.RefObject<HTMLHeadingElement | null>;
+}) {
+  const {phase, live, canShoot, onShoot, onRetake, onUse, photo, upload, reviewHeadingRef} = props;
+  if (phase === 'review' && photo) {
+    return (
+      <div className="mt-3 flex flex-col items-center gap-2 short-landscape:mt-2">
+        <h2 ref={reviewHeadingRef} tabIndex={-1} className="text-[15px] font-semibold outline-none">
+          Is your whole face clear and sharp?
+        </h2>
+        <div className="flex w-full max-w-[460px] gap-2 short-landscape:flex-col">
+          <button type="button" onClick={onRetake} className="min-h-13 flex-1 rounded-full border border-ink/15 bg-bone/80 text-[15px] font-semibold hover:border-ink/30">
+            {photo.source === 'upload' ? 'Choose another' : 'Retake'}
+          </button>
+          <button type="button" onClick={onUse} className="min-h-13 flex-1 rounded-full bg-paraiba text-[15px] font-semibold text-ink hover:bg-pool">
+            Use this photo
+          </button>
+        </div>
+      </div>
+    );
+  }
+  if (phase === 'checking') {
+    return (
+      <p className="mt-3 text-center text-[13px] text-ink/55">
+        Your photo is kept on this page for now — sending it for checking is the next step we're building.
+      </p>
+    );
+  }
+  if (phase !== 'live') return null;
+  return (
+    <div className="mt-3 grid grid-cols-[1fr_auto_1fr] items-center gap-2 short-landscape:mt-2 short-landscape:flex short-landscape:flex-col-reverse short-landscape:gap-4">
+      <div className="justify-self-start lg:hidden">{upload}</div>
+      <button
+        type="button"
+        onClick={onShoot}
+        disabled={!canShoot}
+        aria-label="Take photo now"
+        className="col-start-2 grid size-[72px] place-items-center rounded-full border-4 border-ink/80 bg-bone shadow-lg transition-transform active:scale-95 disabled:opacity-40"
+      >
+        <span className={`size-[54px] rounded-full ${live ? 'bg-ink' : 'bg-ink/40'}`} />
+      </button>
+    </div>
+  );
+}
+
+/** ?debug=1: the live check values, for tuning thresholds in config.ts on a real phone. */
+function DebugPanel({checks}: {checks: ReturnType<typeof useLiveGuide>['ui']['checks']}) {
+  if (!new URLSearchParams(location.search).has('debug')) return null;
+  return (
+    <pre className="absolute right-2 bottom-2 max-w-[60%] overflow-hidden rounded-lg bg-ink/75 p-2 text-[10px] leading-tight text-bone">
+      {checks.map((c) => `${c.passed ? '✓' : '✗'} ${c.id} ${c.value ?? ''} / ${JSON.stringify(c.threshold)}`).join('\n') || 'no data'}
+      {`\ninterval ${LIVE.detectIntervalMs} ms`}
+    </pre>
+  );
+}
+
+/** The text for the aria-live region: an instruction is announced only once it has stayed the
+ *  same for a moment, so a screen reader is not flooded while the person moves. */
+function useAnnounce(text: string | null): string {
+  const [said, setSaid] = useState('');
+  useEffect(() => {
+    if (!text) return;
+    const t = setTimeout(() => setSaid(text), LIVE.announceDelayMs);
+    return () => clearTimeout(t);
+  }, [text]);
+  return said;
+}

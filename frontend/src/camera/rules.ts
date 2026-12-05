@@ -1,0 +1,113 @@
+/**
+ * The document's rules, as far as the live camera guide needs them.
+ * Read from the API (GET /api/documents/{slug}, proxied to FastAPI by Vite). If the API is not
+ * running, a built-in copy of the seed rules (backend/engine/rules/*.json) is used instead, so the
+ * camera still works; the page then says so.
+ */
+import type {Subject} from '../flow/selection';
+
+/** The part of the API's Document model we read (same field names as the rule JSON). */
+type ChildFlags = {eyes_open_required?: boolean | null; pose_relaxed?: boolean | null; gaze_relaxed?: boolean | null};
+type RuleOutput = {
+  kind: 'print' | 'digital';
+  crop: boolean;
+  width_mm?: number | null;
+  height_mm?: number | null;
+  width_px?: number | null;
+  height_px?: number | null;
+  min_width_px?: number | null;
+  min_height_px?: number | null;
+};
+export type RuleDoc = {
+  slug: string;
+  name: string;
+  edits_allowed: boolean;
+  head: {top: 'hair' | 'crown'; height_pct: [number, number]};
+  children: {under_10?: ChildFlags | null; under_6?: ChildFlags | null; under_1?: ChildFlags | null};
+  outputs: RuleOutput[];
+  customer_tips?: string[];
+};
+
+/** What the guide uses. */
+export type GuideRules = {
+  slug: string;
+  name: string;
+  /** Head height as % of the final photo's height: the middle of the document's range. */
+  headPct: number;
+  headPctRange: [number, number];
+  /** Final photo width / height. */
+  aspect: number;
+  editsAllowed: boolean;
+  eyesOpenRequired: boolean;
+  poseRelaxed: boolean;
+  tips: string[];
+  /** "api" = live rules from the server, "builtin" = the fallback copy below. */
+  source: 'api' | 'builtin';
+};
+
+const API_TIMEOUT_MS = 3000;
+
+export async function loadRules(slug: string, subject: Subject): Promise<GuideRules | null> {
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), API_TIMEOUT_MS);
+    const res = await fetch(`/api/documents/${encodeURIComponent(slug)}`, {signal: ctrl.signal});
+    clearTimeout(timer);
+    if (res.ok) return toGuide((await res.json()) as RuleDoc, subject, 'api');
+    // 404 from FastAPI = unknown document. (A stopped API makes the Vite proxy answer 5xx.)
+    if (res.status === 404 && res.headers.get('content-type')?.includes('json')) return null;
+  } catch {
+    // Network error or timeout: fall through to the built-in copy.
+  }
+  const doc = BUILTIN[slug];
+  return doc ? toGuide(doc, subject, 'builtin') : null;
+}
+
+export function toGuide(doc: RuleDoc, subject: Subject, source: GuideRules['source']): GuideRules {
+  // The photo's shape: the first output the server crops (print: mm, digital: px).
+  const out = doc.outputs.find((o) => o.crop) ?? doc.outputs[0];
+  const w = out.width_mm ?? out.width_px ?? out.min_width_px ?? 35;
+  const h = out.height_mm ?? out.height_px ?? out.min_height_px ?? 45;
+
+  // Age relaxations. A baby is also under 6 and under 10, so all three groups apply to a baby;
+  // a child (under 10) gets only the under_10 group (they may be 6-9).
+  const groups = subject === 'baby' ? [doc.children.under_10, doc.children.under_6, doc.children.under_1] : subject === 'child' ? [doc.children.under_10] : [];
+  const flag = (k: keyof ChildFlags) => groups.map((g) => g?.[k]).find((v) => v != null);
+
+  const [lo, hi] = doc.head.height_pct;
+  return {
+    slug: doc.slug,
+    name: doc.name,
+    headPct: (lo + hi) / 2,
+    headPctRange: [lo, hi],
+    aspect: w / h,
+    editsAllowed: doc.edits_allowed,
+    eyesOpenRequired: flag('eyes_open_required') ?? true,
+    poseRelaxed: Boolean(flag('pose_relaxed') || flag('gaze_relaxed')),
+    tips: doc.customer_tips ?? [],
+    source,
+  };
+}
+
+// ------------------------------------------------------------------ built-in fallback
+// Copied from backend/engine/rules/*.json (only the fields above). The server's copy wins
+// whenever it is reachable, so admin edits there are used as soon as the API runs.
+
+const print = (width_mm: number, height_mm: number): RuleOutput => ({kind: 'print', crop: true, width_mm, height_mm});
+const digital = (width_px: number, height_px: number): RuleOutput => ({kind: 'digital', crop: true, width_px, height_px});
+
+const BUILTIN: Record<string, RuleDoc> = Object.fromEntries(
+  (
+    [
+      {slug: 'ae-visa', name: 'UAE Visa', edits_allowed: true, head: {top: 'hair', height_pct: [70, 80]}, children: {under_1: {eyes_open_required: false, pose_relaxed: true}}, outputs: [print(43, 55)]},
+      {slug: 'ae-emirates-id', name: 'Emirates ID / Residence Visa', edits_allowed: true, head: {top: 'hair', height_pct: [70, 80]}, children: {under_1: {eyes_open_required: false, pose_relaxed: true}}, outputs: [print(35, 45)]},
+      {slug: 'in-passport', name: 'Indian Passport (applied from UAE)', edits_allowed: true, head: {top: 'hair', height_pct: [80, 85]}, children: {under_1: {eyes_open_required: false, pose_relaxed: true}}, outputs: [print(51, 51)]},
+      {slug: 'us-visa', name: 'US Visa (DS-160)', edits_allowed: false, head: {top: 'hair', height_pct: [49, 68.6]}, children: {under_1: {eyes_open_required: false}}, outputs: [digital(1200, 1200)]},
+      {slug: 'us-passport', name: 'US Passport', edits_allowed: false, head: {top: 'hair', height_pct: [49, 68.6]}, children: {under_1: {eyes_open_required: false}}, outputs: [print(51, 51)]},
+      {slug: 'gb-passport', name: 'UK Passport', edits_allowed: false, head: {top: 'crown', height_pct: [64.4, 75.6]}, children: {under_6: {gaze_relaxed: true}, under_1: {eyes_open_required: false}}, outputs: [print(35, 45)]},
+      {slug: 'eu-schengen-visa', name: 'Schengen Visa', edits_allowed: true, head: {top: 'crown', height_pct: [71.1, 80]}, children: {under_1: {eyes_open_required: false, pose_relaxed: true}}, outputs: [print(35, 45)]},
+      {slug: 'ca-visitor-visa', name: 'Canada Visitor Visa (IRCC)', edits_allowed: false, head: {top: 'crown', height_pct: [68.9, 80]}, children: {under_1: {eyes_open_required: false}}, outputs: [print(35, 45)]},
+      {slug: 'ca-passport', name: 'Canadian Passport', edits_allowed: false, head: {top: 'crown', height_pct: [44.3, 51.4]}, children: {under_1: {eyes_open_required: false}}, outputs: [print(50, 70)]},
+    ] satisfies RuleDoc[]
+  ).map((d) => [d.slug, d]),
+);
