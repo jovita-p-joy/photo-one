@@ -184,7 +184,8 @@ Admin (role `admin` only; everything is in the audit log):
 | Endpoint | What |
 |---|---|
 | `GET /api/admin/review-queue` | paid WARN orders waiting for review, and orders with a payment flagged `needs_refund` |
-| `GET /api/admin/orders?status&document&date_from&date_to&needs_refund&limit&offset` | orders list |
+| `GET /api/admin/stats?tz_offset_min` | dashboard: orders today, waiting for review, failed photos, paid today / all time; "today" is the admin's local day |
+| `GET /api/admin/orders?status&document&verdict&date_from&date_to&needs_refund&q&tz_offset_min&limit&offset` | orders list; `q` = part of the email or the start of the order id; dates are local days with `tz_offset_min` (UTC without) |
 | `GET /api/admin/orders/{id}` | detail: checks, report, debug image, all files, payments, reviews, points, emails |
 | `GET /api/admin/files/{photo_id}` | any stored file (debug overlay, original, unreleased finals) |
 | `POST /api/admin/orders/{id}/approve` `{note}` | release a reviewed order, or override a FAIL that has outputs (note required) |
@@ -192,6 +193,7 @@ Admin (role `admin` only; everything is in the audit log):
 | `POST /api/admin/orders/{id}/refund` `{note}` | mock refund: files withdrawn, points reversed |
 | `POST /api/admin/payments/{payment_id}/refund` `{note}` | refund an extra payment flagged `needs_refund` (order untouched) |
 | `GET /api/admin/documents` · `GET`/`PUT /api/admin/documents/{slug}` | rules: list, view with versions, edit `{rule, change_note}` |
+| `POST /api/admin/documents/{slug}/restore` `{version, change_note?}` | an old version's rule saved as a NEW version (validated again) |
 | `GET /api/admin/settings` · `PUT /api/admin/settings/{key}` `{value}` | `prices`, `reward_rules`, `review_warn_before_release`, `download_link_days` |
 | `GET /api/admin/audit?target_type&target_id` | who did what, when, before/after |
 
