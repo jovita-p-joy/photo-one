@@ -1,8 +1,8 @@
 import {useState} from 'react';
-import {brand, countries, formatPrice, pricing} from '../content';
+import {countries, formatPrice, pricing} from '../content';
+import {FlowHeader, FlowStepLine} from '../flow/FlowHeader';
+import {readSelection, saveSelection, selectionQuery, type Selection} from '../flow/selection';
 import {COUNTRIES, SUBJECTS} from './documents';
-
-const FLOW = ['Country & document', 'Take photo', 'Check', 'Pay & download'];
 
 /**
  * Step 1 of the customer flow. Same site as the homepage, its own page
@@ -11,45 +11,31 @@ const FLOW = ['Country & document', 'Take photo', 'Check', 'Pay & download'];
  * one laptop screen (incl. 125% Windows scaling) without scrolling.
  */
 export function StartPage() {
-  const [country, setCountry] = useState<string | null>(null);
-  const [docSlug, setDocSlug] = useState<string | null>(null);
-  const [subject, setSubject] = useState<(typeof SUBJECTS)[number]['id']>('adult');
-  const [next, setNext] = useState(false);
+  // Coming back from the camera page ("← Change document"): start from the previous choice.
+  const [prev] = useState(readSelection);
+  const [country, setCountry] = useState<string | null>(prev?.country || null);
+  const [docSlug, setDocSlug] = useState<string | null>(prev?.doc ?? null);
+  const [subject, setSubject] = useState<(typeof SUBJECTS)[number]['id']>(prev?.subject ?? 'adult');
 
   const c = COUNTRIES.find((x) => x.code === country);
   const doc = c?.docs.find((d) => d.slug === docSlug) ?? (c?.docs.length === 1 ? c.docs[0] : undefined);
 
+  // Step 2: hand the choice to the camera page (URL + sessionStorage, see flow/selection.ts).
+  function goToCamera() {
+    if (!c || !doc) return;
+    const sel: Selection = {country: c.code, doc: doc.slug, subject};
+    saveSelection(sel);
+    location.href = `./camera.html?${selectionQuery(sel)}`;
+  }
+
   return (
     <div className="min-h-svh bg-canvas text-ink">
       {/* Header with the flow progress built in (saves a row of height) */}
-      <header className="sticky top-0 z-30 border-b border-ink/8 bg-canvas">
-        <div className="mx-auto flex h-16 max-w-[1240px] items-center justify-between gap-4 px-5 md:px-8">
-          <a href="./index.html" className="display text-[22px] tracking-[0.06em]">
-            {brand.name}
-          </a>
-          <ol className="flex gap-1.5 max-lg:hidden" aria-label="Progress">
-            {FLOW.map((s, i) => (
-              <li
-                key={s}
-                aria-current={i === 0 ? 'step' : undefined}
-                className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12.5px] font-medium ${
-                  i === 0 ? 'bg-ink text-bone' : 'bg-ink/5 text-ink/45'
-                }`}
-              >
-                <span className={`grid size-[18px] place-items-center rounded-full text-[10.5px] ${i === 0 ? 'bg-paraiba text-white' : 'bg-ink/10'}`}>{i + 1}</span>
-                {s}
-              </li>
-            ))}
-          </ol>
-          <a href="./index.html" className="text-[14px] font-medium text-ink/60 hover:text-ink">
-            ← Back to home
-          </a>
-        </div>
-      </header>
+      <FlowHeader current={0} backHref="./index.html" backLabel="← Back to home" />
 
       <main className="mx-auto max-w-[1240px] px-5 pt-5 pb-10 md:px-8 md:pt-6">
         {/* Progress on small screens (header has no room there) */}
-        <p className="mb-3 text-[13px] font-medium text-ink/50 lg:hidden">Step 1 of 4 · Country & document</p>
+        <FlowStepLine current={0} className="mb-3" />
 
         <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_330px] lg:items-start">
           <div>
@@ -70,7 +56,6 @@ export function StartPage() {
                       onClick={() => {
                         setCountry(x.code);
                         setDocSlug(x.docs[0].slug);
-                        setNext(false);
                       }}
                       aria-pressed={on}
                       className={`h-full w-full rounded-[16px] border px-3.5 py-3 text-left transition-colors duration-200 ${
@@ -98,7 +83,6 @@ export function StartPage() {
                         type="button"
                         onClick={() => {
                           setDocSlug(d.slug);
-                          setNext(false);
                         }}
                         aria-pressed={on}
                         className={`flex h-full w-full flex-col rounded-[16px] border px-4 py-3 text-left transition-colors duration-200 ${
@@ -180,16 +164,11 @@ export function StartPage() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setNext(true)}
-                  className="mt-3 h-11 w-full rounded-full bg-paraiba text-[15px] font-semibold text-ink transition-colors hover:bg-pool"
+                  onClick={goToCamera}
+                  className="mt-3 h-12 w-full rounded-full bg-paraiba text-[15px] font-semibold text-ink transition-colors hover:bg-pool"
                 >
                   Continue to camera →
                 </button>
-                {next && (
-                  <p role="status" className="mt-3 rounded-[12px] bg-bone/10 p-2.5 text-[12.5px] leading-[1.45] text-bone/80">
-                    Next comes the guided camera (or upload). That's the next screen we're building — this button will open it.
-                  </p>
-                )}
                 <p className="mt-2 text-[11.5px] text-bone/40">Price is a placeholder until Photo One confirms it.</p>
               </>
             ) : (
