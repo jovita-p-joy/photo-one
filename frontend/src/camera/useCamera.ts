@@ -52,9 +52,13 @@ export function useCamera() {
     let stream: MediaStream;
     try {
       // "ideal" = the browser picks the closest the camera supports; it never fails on these.
+      // 1920x1080, turned to match the screen: a phone held upright reports its camera as
+      // portrait, and asking it for a landscape shape makes Chrome crop the picture (to a square
+      // in our tests) instead of using the full sensor.
+      const portrait = window.innerHeight > window.innerWidth;
       stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
-        video: {facingMode: 'user', width: {ideal: 1920}, height: {ideal: 1080}},
+        video: {facingMode: 'user', width: {ideal: portrait ? 1080 : 1920}, height: {ideal: portrait ? 1920 : 1080}},
       });
     } catch (e) {
       // Some devices reject the facingMode/size combination; any camera is better than none.

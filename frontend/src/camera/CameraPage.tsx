@@ -167,12 +167,17 @@ export function CameraPage() {
         {/* ---------------- stage: camera / review / checking ---------------- */}
         <section className="flex min-h-0 flex-1 flex-col short-landscape:flex-row short-landscape:gap-3" aria-label="Camera">
           <div className="mb-2 flex items-baseline justify-between gap-3 short-landscape:hidden">
-            <FlowStepLine current={1} />
-            <p className="truncate text-[13px] font-medium text-ink/70 lg:hidden">{docName}</p>
+            <FlowStepLine current={1} className="shrink-0 whitespace-nowrap" />
+            <p className="min-w-0 truncate text-[13px] font-medium text-ink/70 lg:hidden">{docName}</p>
           </div>
 
-          <Panel className="relative flex min-h-[260px] flex-1 flex-col overflow-hidden p-2 sm:p-3">
-            <FitBox aspect={phase === 'review' || phase === 'checking' ? photoAspect(photo) : frame ? frame.w / frame.h : 3 / 4}>
+          <FitBox
+            aspect={phase === 'review' || phase === 'checking' ? photoAspect(photo) : frame ? frame.w / frame.h : 3 / 4}
+            // Before the camera shows a picture (intro, starting, errors) the panel uses all the
+            // space, so the cards in it are never squeezed into the camera's shape.
+            fill={!(live || phase === 'review' || phase === 'checking')}
+            dark={phase !== 'intro'}
+          >
               {/* The video is always in the page (the camera needs the element before it starts). */}
               <video
                 ref={videoRef}
@@ -223,7 +228,7 @@ export function CameraPage() {
 
               {(phase === 'live' || phase === 'intro') && cam.status === 'error' && (
                 <Centered>
-                  <div className="max-w-[420px] rounded-[18px] bg-bone p-5 text-center shadow-xl" role="alert">
+                  <div className="max-w-[420px] rounded-[18px] bg-bone p-5 text-center text-ink shadow-xl" role="alert">
                     <h2 className="display text-[28px] leading-[1.05]">{CAMERA_ERROR_TEXT[cam.error].title}</h2>
                     <p className="mt-2 text-[14px] leading-[1.5] text-ink/65">{CAMERA_ERROR_TEXT[cam.error].body}</p>
                     <div className="mt-4 flex flex-wrap justify-center gap-2">
@@ -250,14 +255,13 @@ export function CameraPage() {
               {(phase === 'review' || phase === 'checking') && photo && <PhotoView photo={photo} dim={phase === 'checking'} />}
               {phase === 'checking' && (
                 <Centered>
-                  <div className="flex items-center gap-3 rounded-full bg-bone px-5 py-3 shadow-xl" role="status">
+                  <div className="flex items-center gap-3 rounded-full bg-bone px-5 py-3 text-ink shadow-xl" role="status">
                     <span className="size-5 animate-spin rounded-full border-[3px] border-paraiba border-t-transparent motion-reduce:animate-none" aria-hidden />
                     <span className="text-[16px] font-semibold">Checking your photo…</span>
                   </div>
                 </Centered>
               )}
-            </FitBox>
-          </Panel>
+          </FitBox>
 
           {/* ---------------- controls: under the stage, or beside it on a phone in landscape ---------------- */}
           <div className="short-landscape:flex short-landscape:w-[190px] short-landscape:shrink-0 short-landscape:flex-col short-landscape:justify-center">
@@ -272,7 +276,7 @@ export function CameraPage() {
             onRetake={retake}
             onUse={() => setPhase('checking')}
             photo={photo}
-            upload={uploadButton('border border-ink/15 bg-bone/70 text-ink hover:border-ink/30')}
+            upload={uploadButton('text-ink/70 underline underline-offset-4')}
             reviewHeadingRef={reviewHeadingRef}
             />
           </div>
@@ -323,12 +327,22 @@ function Shell({children}: {children: ReactNode}) {
 }
 
 /** White glass panel, same family as the start page's cards. */
-function Panel({children, className = ''}: {children: ReactNode; className?: string}) {
-  return <div className={`rounded-[22px] border border-white/70 bg-bone/70 shadow-[0_10px_40px_-20px_rgb(14_23_38/0.35)] backdrop-blur-xl ${className}`}>{children}</div>;
+function Panel({children, className = '', style}: {children: ReactNode; className?: string; style?: React.CSSProperties}) {
+  return (
+    <div className={`rounded-[22px] border border-white/70 bg-bone/70 shadow-[0_10px_40px_-20px_rgb(14_23_38/0.35)] backdrop-blur-xl ${className}`} style={style}>
+      {children}
+    </div>
+  );
 }
 
 function Centered({children}: {children: ReactNode}) {
-  return <div className="absolute inset-0 grid place-items-center overflow-auto p-3 text-[15px] font-medium text-bone">{children}</div>;
+  // flex + m-auto (not grid centring): when the content is taller than the box (a phone held
+  // sideways) it scrolls from its top instead of being cut off above.
+  return (
+    <div className="absolute inset-0 flex overflow-auto p-3 text-[15px] font-medium text-bone">
+      <div className="m-auto">{children}</div>
+    </div>
+  );
 }
 
 /**
@@ -337,15 +351,16 @@ function Centered({children}: {children: ReactNode}) {
  * The camera video inside uses the frame's own aspect, so what you see is exactly what is
  * captured and the guide lines up with it.
  */
-function FitBox({aspect, children}: {aspect: number; children: ReactNode}) {
+function FitBox({aspect, fill, dark, children}: {aspect: number; fill: boolean; dark: boolean; children: ReactNode}) {
   const outer = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState<{w: number; h: number} | null>(null);
   useLayoutEffect(() => {
     const el = outer.current!;
     const fit = () => {
-      const W = el.clientWidth;
-      const H = el.clientHeight;
-      const w = Math.min(W, H * aspect);
+      // Room left inside the glass panel's padding and border (EDGE on each side).
+      const W = el.clientWidth - 2 * EDGE;
+      const H = el.clientHeight - 2 * EDGE;
+      const w = Math.max(0, Math.min(W, H * aspect));
       setSize({w: Math.floor(w), h: Math.floor(w / aspect)});
     };
     fit();
@@ -353,14 +368,18 @@ function FitBox({aspect, children}: {aspect: number; children: ReactNode}) {
     ro.observe(el);
     return () => ro.disconnect();
   }, [aspect]);
+  // The glass panel hugs the picture (no empty bands around a landscape video on a phone).
+  const box = fill || !size ? {width: '100%', height: '100%'} : {width: size.w + 2 * EDGE, height: size.h + 2 * EDGE};
   return (
-    <div ref={outer} className="relative grid min-h-0 flex-1 place-items-center">
-      <div className="relative overflow-hidden rounded-[14px] bg-ink/90" style={size ? {width: size.w, height: size.h} : {width: '100%', height: '100%'}}>
-        {children}
-      </div>
+    <div ref={outer} className="relative grid min-h-[240px] flex-1 place-items-center">
+      <Panel className="relative max-h-full max-w-full" style={{...box, padding: PAD}}>
+        <div className={`relative h-full w-full overflow-hidden rounded-[14px] ${dark ? 'bg-ink/90' : ''}`}>{children}</div>
+      </Panel>
     </div>
   );
 }
+const PAD = 8;
+const EDGE = PAD + 1; // padding + the panel's 1 px border
 
 function photoAspect(photo: Photo | null): number {
   return photo?.width && photo.height ? photo.width / photo.height : 3 / 4;
@@ -407,7 +426,7 @@ function IntroCard({docName, tips, onStart, upload}: {docName: string; tips: str
           <span className="text-paraiba" aria-hidden>✓</span>Plain wall behind you, phone at eye level, an arm's length away
         </li>
         {tips.slice(0, 2).map((t) => (
-          <li key={t} className="flex gap-2">
+          <li key={t} className="flex gap-2 short-landscape:hidden">
             <span className="text-paraiba" aria-hidden>✓</span>
             {t}
           </li>
@@ -452,7 +471,7 @@ function Controls(props: {
     return (
       <div className="mt-3 flex flex-col items-center gap-2 short-landscape:mt-2">
         <h2 ref={reviewHeadingRef} tabIndex={-1} className="text-[15px] font-semibold outline-none">
-          Is your whole face clear and sharp?
+          {photo.width == null ? 'Use this photo?' : 'Is your whole face clear and sharp?'}
         </h2>
         <div className="flex w-full max-w-[460px] gap-2 short-landscape:flex-col">
           <button type="button" onClick={onRetake} className="min-h-13 flex-1 rounded-full border border-ink/15 bg-bone/80 text-[15px] font-semibold hover:border-ink/30">
@@ -472,19 +491,21 @@ function Controls(props: {
       </p>
     );
   }
-  if (phase !== 'live') return null;
+  // No shutter while the camera is off (error / paused): the card on the stage says what to do.
+  if (phase !== 'live' || !live) return null;
   return (
-    <div className="mt-3 grid grid-cols-[1fr_auto_1fr] items-center gap-2 short-landscape:mt-2 short-landscape:flex short-landscape:flex-col-reverse short-landscape:gap-4">
-      <div className="justify-self-start lg:hidden">{upload}</div>
+    <div className="mt-2 flex flex-col items-center gap-1 short-landscape:gap-3">
       <button
         type="button"
         onClick={onShoot}
         disabled={!canShoot}
         aria-label="Take photo now"
-        className="col-start-2 grid size-[72px] place-items-center rounded-full border-4 border-ink/80 bg-bone shadow-lg transition-transform active:scale-95 disabled:opacity-40"
+        className="grid size-[72px] place-items-center rounded-full border-4 border-ink/80 bg-bone shadow-lg transition-transform active:scale-95 disabled:opacity-40"
       >
         <span className={`size-[54px] rounded-full ${live ? 'bg-ink' : 'bg-ink/40'}`} />
       </button>
+      {/* Laptops have this button in the side panel */}
+      <div className="lg:hidden">{upload}</div>
     </div>
   );
 }

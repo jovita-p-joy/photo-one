@@ -144,7 +144,7 @@ export function runChecks(s: FaceSample, history: FaceSample[], guide: Guide, ru
   const relax = rules.poseRelaxed ? LIVE.childPoseRelax : 1;
   const rollMax = (rules.editsAllowed ? LIVE.rollMaxDeg : LIVE.rollMaxNoEditDeg) * relax;
   const roll = rollFromEyes(s.rightEye, s.leftEye);
-  checks.push({id: 'roll', passed: Math.abs(roll) <= rollMax, value: round(roll, 1), threshold: rollMax, message_for_user: 'Keep your head straight'});
+  checks.push({id: 'roll', passed: Math.abs(roll) <= rollMax, value: round(roll, 1), threshold: round(rollMax, 1), message_for_user: 'Keep your head straight'});
 
   // 4. Yaw / pitch (turned sideways, chin up or down).
   const yawMax = LIVE.yawMaxDeg * relax;
