@@ -119,6 +119,14 @@ python scripts\create_admin.py admin@example.com
 ```
 
 It asks for the password twice at a hidden prompt (never on the command line).
+
+The quickest way to review orders from PowerShell:
+
+```powershell
+.\scripts\try_admin.ps1                                           # asks email + password (hidden), lists the review queue
+.\scripts\try_admin.ps1 -Approve <order_id> -Note "Looks fine"   # approves one order, then lists again
+```
+
 Log in with it (`POST /api/auth/login`) and use the admin endpoints below, e.g. in
 http://127.0.0.1:8000/docs (same browser: the session cookie is used) or with curl:
 
