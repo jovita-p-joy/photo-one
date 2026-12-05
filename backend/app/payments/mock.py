@@ -18,7 +18,7 @@ import uuid
 from collections.abc import Mapping
 from decimal import Decimal
 
-from app.config import get_settings
+from app.config import get_settings  # signing secret
 from app.models import Order, Payment
 from app.payments.base import CheckoutSession, PaymentEvent, WebhookError
 
@@ -39,7 +39,10 @@ class MockProvider:
 
     def create_checkout(self, order: Order, amount_aed: Decimal) -> CheckoutSession:
         session_id = "mock_" + secrets.token_urlsafe(16)
-        return CheckoutSession(session_id, f"{get_settings().public_api_url}/mock-pay/{session_id}")
+        # Relative on purpose: the site serves /mock-pay through the same origin as /api (Vite
+        # proxy in dev, one domain in production), so this works on a laptop and on a phone
+        # alike. A real provider (Ziina) returns its own absolute hosted-checkout URL.
+        return CheckoutSession(session_id, f"/mock-pay/{session_id}")
 
     def verify_webhook(self, headers: Mapping[str, str], body: bytes) -> PaymentEvent:
         given = headers.get(SIGNATURE_HEADER, "")

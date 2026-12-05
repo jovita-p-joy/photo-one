@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
@@ -13,7 +14,8 @@ from app.database import SessionLocal, get_session
 from app.deps import registered_user
 from app.models import User
 from app.payments import WebhookError, get_provider
-from app.services import points
+from app.services import points, settings_store
+from app.services.settings_store import RewardRules
 from app.services.payments import WebhookRejected, process_webhook
 
 router = APIRouter(tags=["payments"])
@@ -50,12 +52,18 @@ class LedgerEntryOut(BaseModel):
 class PointsOut(BaseModel):
     balance: int
     history: list[LedgerEntryOut]
+    # The redeem rules, so the pay page can show "you pay X AED" before checkout. The server
+    # still decides at checkout (too_many_points carries the real max).
+    point_value_aed: Decimal
+    max_redeem_pct: int
 
 
 @router.get("/api/me/points", response_model=PointsOut)
 def my_points(session: Session = Depends(get_session),
               user: User = Depends(registered_user)) -> PointsOut:
+    rules: RewardRules = settings_store.get(session, "reward_rules")
     return PointsOut(balance=points.balance(session, user.id),
+                     point_value_aed=rules.point_value_aed, max_redeem_pct=rules.max_redeem_pct,
                      history=[LedgerEntryOut(delta=e.delta, reason=e.reason, order_id=e.order_id,
                                              created_at=e.created_at)
                               for e in points.history(session, user.id)])

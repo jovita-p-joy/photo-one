@@ -39,6 +39,7 @@ def test_earn_on_payment(client, db):
     order = paid_order(client)
     me = client.get("/api/me/points").json()
     assert me["balance"] == 35  # 35.00 AED paid x 1 point per AED
+    assert me["point_value_aed"] == "0.10" and me["max_redeem_pct"] == 50  # for the pay page
     assert [(e["delta"], e["reason"], e["order_id"]) for e in me["history"]] == [(35, "earned_on_payment", order["id"])]
 
 

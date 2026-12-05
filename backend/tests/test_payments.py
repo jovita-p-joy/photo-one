@@ -51,7 +51,8 @@ def test_no_photo_yet_cannot_pay(client, db):
 def test_warn_verdict_can_pay(client, db):
     order = order_with_photo(client, "warn")
     co = checkout(client, order["id"])
-    assert co["redirect_url"].startswith("http") and "/mock-pay/mock_" in co["redirect_url"]
+    # relative: served through the website's own origin (laptop or phone)
+    assert co["redirect_url"].startswith("/mock-pay/mock_")
     assert status(order["id"]) == "pending_payment"
 
 
@@ -304,8 +305,7 @@ def test_mock_pay_page_hides_buttons_once_finished(client, db):
     client.post(f"/mock-pay/{sid}", data={"outcome": "completed"})
     page = client.get(f"/mock-pay/{sid}").text
     assert "<button" not in page and "This payment is complete." in page
-    from app.config import get_settings
-    assert f"{get_settings().frontend_origin}/orders/{paid['id']}" in page  # link back to the order
+    assert f"href='/orders/{paid['id']}'" in page  # link back to the order, same origin
 
     failed = order_with_photo(client)
     sid = session_of(checkout(client, failed["id"])["redirect_url"])

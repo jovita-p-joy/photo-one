@@ -14,7 +14,6 @@ from fastapi import APIRouter, Form, HTTPException
 from fastapi.responses import HTMLResponse
 from sqlalchemy import select
 
-from app.config import get_settings
 from app.database import SessionLocal
 from app.models import DocumentRule, Order, Payment
 from app.payments import get_provider
@@ -45,7 +44,9 @@ FINISHED = {
 
 
 def _back(order_id) -> str:
-    return f"{get_settings().frontend_origin.rstrip('/')}/orders/{order_id}"
+    # Relative: this page is reached through the website's own origin (see MockProvider), so
+    # the order page is on the same host, whichever address the customer used (laptop, phone).
+    return f"/orders/{order_id}"
 
 
 def _page(body: str) -> HTMLResponse:
