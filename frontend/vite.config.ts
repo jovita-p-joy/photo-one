@@ -8,7 +8,7 @@ import {defineConfig, type Connect, type Plugin} from 'vite';
 const API = process.env.PHOTOONE_API ?? 'http://localhost:8000';
 
 /** Every page of the site: one HTML file + one React root each (no client-side router). */
-const PAGES = ['index', 'start', 'camera', 'check', 'pay', 'orders', 'verify-email', 'login', 'register', 'account'];
+const PAGES = ['index', 'start', 'camera', 'check', 'pay', 'orders', 'verify-email', 'login', 'register', 'account', 'admin'];
 
 /**
  * Pretty URLs -> the HTML file that renders them. /orders/{id} and /verify-email are the

@@ -665,7 +665,7 @@ location /api/      { proxy_pass http://127.0.0.1:8000; proxy_set_header X-Forwa
 location /mock-pay/ { proxy_pass http://127.0.0.1:8000; }   # test mode only
 location ~ ^/orders/[^/]+/?$ { try_files /orders.html =404; }
 location = /verify-email     { try_files /verify-email.html =404; }
-location ~ ^/(login|register|account|start|camera|check|pay)/?$ { try_files /$1.html =404; }
+location ~ ^/(login|register|account|start|camera|check|pay|admin)/?$ { try_files /$1.html =404; }
 ```
 (uvicorn must then run with `--proxy-headers --forwarded-allow-ips=<proxy ip>` so rate limits
 see the customer's address.)
@@ -712,3 +712,35 @@ API and worker.
 **Why:** The brief asks for real-browser tests of the whole flow; only Chromium can fake a
 webcam from a file. Approving through the API keeps the test honest (the release rule is not
 switched off for tests). The face photo stays out of git, like the other fixtures.
+
+## 2026-12-05 — Admin panel: one page, sections from the URL hash
+**What:** `/admin` is one HTML page (`admin.html`, `src/admin/`). The part after `#` picks the
+section: `#/review`, `#/orders?status=paid`, `#/orders/<id>`, `#/rules/<slug>`, `#/settings`,
+`#/audit`, with a ~20-line hook over `hashchange` (`src/admin/hash.ts`). Admins only: anyone else
+(no session, a guest, a customer), and any 401/403 from the admin API, goes to
+`/login?next=/admin#<section>`. The API checks the role on every call anyway; the page check
+is only so nobody sees an empty admin screen.
+**Why:** It is one tool for staff, not customer steps, and its sections share the session and
+the layout. The hash gives deep links (the dashboard links to filtered lists) and a working
+back button without a router library or more nginx rewrites (one `/admin` rule).
+
+## 2026-12-05 — Admin "today" is the admin's local day; search; rule restore
+**What:** `GET /api/admin/stats` and the orders list take `tz_offset_min` (the browser's offset
+from UTC), so "orders today" and date filters use the admin's calendar day (Dubai midnight, not
+UTC midnight). The orders list takes `q`: part of the email, or the start of the order id (the
+admin pages show the first 8 characters). `POST /api/admin/documents/{slug}/restore` saves an old
+version's rule as a NEW version, after validating it against today's schema; history is never
+rewritten, and the audit log records `document.restore`.
+**Why:** A Dubai admin at 02:00 would otherwise see yesterday's UTC numbers. An offset instead of
+a zone name, because `zoneinfo` needs the extra `tzdata` package on Windows. Restore-as-new-version
+keeps every order's `rule_version` pointing at the rule it was really processed with.
+
+## 2026-12-05 — Review queue keyboard and decisions
+**What:** One card per order (unwatermarked outputs and the debug image through
+`/api/admin/files`, the checks with value vs threshold, problems first and passed checks folded).
+J/K move between cards, A approves, R starts a rejection (the note is required; Ctrl+Enter
+sends). Keys are ignored while typing. A FAIL can be overridden only on the order page, only when
+the API says `can_override_fail`, and only with a note; it overrides the whole verdict (no
+per-check overrides). Refunds always go through a confirm dialog.
+**Why:** Reviewing is repetitive; the keyboard keeps it fast, and the note rules match the API's
+(a rejection note goes into the customer's retake email; an override must say why).

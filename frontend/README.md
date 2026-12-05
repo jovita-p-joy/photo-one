@@ -40,7 +40,26 @@ Three windows (PowerShell), all from the project folder:
 With `PAYMENT_PROVIDER=mock` (the default) "Pay" opens a test page with Pay / Fail buttons.
 With `EMAIL_PROVIDER=dev` emails are files in `backend\storage\emails\` (open the .html; the
 verify-email and order links in them use `FRONTEND_ORIGIN`). A WARN photo waits for an admin after
-payment: approve it in the admin API (`POST /api/admin/orders/{id}/approve`).
+payment: approve it in the admin panel (below).
+
+## Admin panel (part 16)
+With the three windows above running, open **http://localhost:5173/admin**. You need an admin
+account; make one (or turn an existing account into one) in the backend folder:
+
+    cd backend; .\.venv\Scripts\Activate.ps1; python scripts\create_admin.py you@example.com
+
+(it asks for the password twice). Anyone who is not an admin is sent to the login page.
+
+- **Dashboard**: orders today, waiting for review, failed photos, paid (mock); each opens its list.
+- **Review**: one card per waiting order: final photos without watermark, the debug image, the
+  checks. Keys: `J`/`K` next/previous, `A` approve, `R` reject (note required, `Ctrl+Enter` sends).
+- **Orders**: filters, search by order id or email, order page with override (FAIL, note required)
+  and mock refund.
+- **Rules**: main fields or raw JSON, the API's validation errors, version history with diff and restore.
+- **Settings**: prices, reward points, review-before-release, download link days.
+- **Audit log**: who did what and when, with before/after.
+
+Sections are in the URL (`/admin#/orders?status=paid`), so they can be bookmarked and shared.
 
 ## End-to-end tests
 API and worker running as above (the tests start Vite themselves), then:
@@ -49,6 +68,8 @@ API and worker running as above (the tests start Vite themselves), then:
     npx playwright install chromium     # once
     npm run e2e                         # or: npm run e2e:headed  to watch
 
+Three tests: the happy path, a failing photo, and the admin panel (log in at `/admin`, approve a
+WARN order with the `A` key, the customer's page turns ready).
 They need the real face photo `backend\tests\fixtures\face_front.jpg` (not in git; or set
 `E2E_PHOTO`). The first run turns it into a fake webcam video (`e2e/.fixtures/`, gitignored) and
 creates a test admin `e2e-admin@example.com` in the dev database with a random password.
