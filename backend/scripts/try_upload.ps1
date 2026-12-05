@@ -3,8 +3,13 @@
 #   .\scripts\try_upload.ps1 -Photo tests\fixtures\face_front.jpg
 #   .\scripts\try_upload.ps1 -Photo C:\path\to\me.heic -Document gb-passport -Country GB
 #
+#   .\scripts\try_upload.ps1 -Photo tests\fixtures\face_front.jpg -Pay     (also pays with the mock
+#                                                                     provider and downloads)
+#
 # Creates a guest order, uploads the photo, waits for the worker, prints the report, saves
-# the watermarked preview(s), then shows that the final files are locked until payment.
+# the watermarked preview(s), then starts checkout and prints the mock payment page URL.
+# With -Pay it clicks "Pay" on that page itself, then lists and downloads the final files.
+# Emails (DevProvider) are written to storage\emails\ by the worker: open the .html files.
 # Uses curl.exe (built into Windows 10/11) because PowerShell 5.1 has no multipart upload.
 param(
     [Parameter(Mandatory = $true)][string]$Photo,
@@ -12,7 +17,8 @@ param(
     [string]$Document = "ae-visa",
     [string]$Email = "guest@example.com",
     [string]$Api = "http://127.0.0.1:8000",
-    [string]$OutDir = "storage\try"
+    [string]$OutDir = "storage\try",
+    [switch]$Pay
 )
 $ErrorActionPreference = "Stop"
 New-Item -ItemType Directory -Force $OutDir | Out-Null
@@ -59,7 +65,34 @@ foreach ($p in $files.previews) {
 }
 Write-Host ""
 Write-Host "Order status: $((Invoke-Api @("$Api/api/orders/$($order.id)") | ConvertFrom-Json).status)"
-Write-Host "To unlock the final files (development only):"
-Write-Host "  python scripts\dev_mark_paid.py $($order.id)"
-Write-Host "then list them (the signed URLs expire in 5 minutes):"
-Write-Host "  curl.exe -s -b $jar $Api/api/orders/$($order.id)/files"
+
+# 5. Checkout. Refused (409 + the messages) when the verdict is fail.
+$co = Invoke-Api @("-X", "POST", "$Api/api/orders/$($order.id)/checkout") | ConvertFrom-Json
+if (-not $co.redirect_url) {
+    Write-Host "Checkout refused: $($co.detail.message)"
+    foreach ($m in $co.detail.messages) { Write-Host "  - $($m.message_for_user)" }
+    exit 0
+}
+Write-Host "Checkout: AED $($co.amount_due_aed). Mock payment page (open it in a browser, click Pay or Fail):"
+Write-Host "  $($co.redirect_url)"
+if (-not $Pay) {
+    Write-Host "Then list the files (signed URLs expire in 5 minutes):"
+    Write-Host "  curl.exe -s -b $jar $Api/api/orders/$($order.id)/files"
+    exit 0
+}
+
+# 6. -Pay: press the page's Pay button (a form POST), which sends the signed webhook.
+& curl.exe -s -o NUL -X POST -d "outcome=completed" $co.redirect_url
+$now = Invoke-Api @("$Api/api/orders/$($order.id)") | ConvertFrom-Json
+Write-Host "After payment: status $($now.status), released $($now.released)"
+if ($now.status -eq "needs_review") {
+    Write-Host "The verdict was WARN: the files wait for an admin (POST /api/admin/orders/$($order.id)/approve)."
+    exit 0
+}
+$files = Invoke-Api @("$Api/api/orders/$($order.id)/files") | ConvertFrom-Json
+foreach ($f in $files.finals) {
+    $dest = Join-Path $OutDir "final_$($f.output_id).$($f.format)"
+    & curl.exe -s -o $dest "$Api$($f.url)"
+    Write-Host "  saved $dest ($($f.width_px)x$($f.height_px))"
+}
+Write-Host "Emails (once the worker has sent them): storage\emails\"
