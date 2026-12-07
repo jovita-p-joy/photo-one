@@ -10,7 +10,7 @@ from app.config import get_settings
 from app.database import SessionLocal
 from app.models import EmailLog, Job, Order, Photo
 from app.services.processing import FinalOutput, OutFile
-from app.worker import InlineExecutor, JobTimeout, run_once
+from app.worker import InlineExecutor, JobTimeout, recover_stuck_finals, run_once
 
 FINAL = ("render_final",)
 MODEL = "fake-final-model"
@@ -140,3 +140,66 @@ def test_off_by_default_releases_at_payment(client, db):
     order = paid_order(client)
     o, live, job, emails = state(order["id"])
     assert o.released_at is not None and job is None
+
+
+# ---- worker start-up recovery (recover_stuck_finals) -------------------------------------
+
+
+def make_stuck(order_id, job_status):
+    """Paid order whose render_final job is gone (None) or ended with this status, while the
+    order was never released: what a crash or a full disk mid-release leaves behind."""
+    with SessionLocal() as s:
+        job = s.scalar(select(Job).where(Job.order_id == order_id, Job.job_type == "render_final"))
+        if job_status is None:
+            s.delete(job)
+        else:
+            job.status = job_status
+        s.commit()
+
+
+def test_recovery_requeues_when_the_job_is_missing(client, final_render):
+    order = paid_order(client)
+    make_stuck(order["id"], None)
+    assert [a for _, a in recover_stuck_finals()] == ["requeued"]
+    o, live, job, emails = state(order["id"])
+    assert o.released_at is None and job.status == "queued"
+    run_final(fake_final())                                  # ...and the new job finishes it
+    assert state(order["id"])[0].released_at is not None
+
+
+def test_recovery_releases_after_a_failed_final(client, final_render):
+    """Already failed once: don't run the slow model again, hand out the preview-model files."""
+    order = paid_order(client)
+    make_stuck(order["id"], "failed")
+    assert [a for _, a in recover_stuck_finals()] == ["released"]
+    o, live, job, emails = state(order["id"])
+    assert o.released_at is not None and "download_ready" in emails
+    assert live == [("processed", 480)]
+
+
+def test_recovery_releases_when_final_render_is_now_off(client, final_render, monkeypatch):
+    order = paid_order(client)
+    make_stuck(order["id"], None)
+    monkeypatch.setattr(get_settings(), "final_bg_model", "")
+    assert [a for _, a in recover_stuck_finals()] == ["released"]
+    assert state(order["id"])[0].released_at is not None
+
+
+@pytest.mark.parametrize("job_status", ["queued", "processing"])
+def test_recovery_leaves_a_job_on_its_way_alone(client, final_render, job_status):
+    order = paid_order(client)
+    make_stuck(order["id"], job_status)
+    assert recover_stuck_finals() == []
+    o, _, job, _ = state(order["id"])
+    assert o.released_at is None and job.status == job_status
+
+
+def test_recovery_ignores_released_and_refunded_orders(client, admin, final_render):
+    released = paid_order(client)
+    run_final(fake_final())
+    refunded = paid_order(client)
+    assert admin.post(f"/api/admin/orders/{refunded['id']}/refund", json={"note": "x"}).status_code == 200
+    make_stuck(refunded["id"], None)
+    assert recover_stuck_finals() == []
+    assert state(released["id"])[0].released_at is not None
+    assert state(refunded["id"])[0].status == "refunded"

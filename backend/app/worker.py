@@ -37,7 +37,7 @@ from sqlalchemy import select
 from app.config import get_settings
 from app.database import SessionLocal
 from app import emails
-from app.models import DocumentRuleVersion, Order, Photo, ValidationResult
+from app.models import DocumentRuleVersion, Job, Order, Photo, ValidationResult
 from app.services import jobs, order_flow, processing
 from app.services.orders import FINAL_KINDS, latest_attempt
 from app.storage import CONTENT_TYPES, get_storage
@@ -336,6 +336,53 @@ def run_once(executor, compute: Callable = processing.compute,
     return True
 
 
+# ------------------------------------------------------------------ startup recovery
+
+
+def recover_stuck_finals() -> list[tuple[uuid.UUID, str]]:
+    """Paid orders waiting for final files that no job will ever make: give them a way out.
+
+    Normally a paid, unreleased order always has a render_final job on its way. It can be left
+    with none if something failed outside a job's own transaction, e.g. the disk filled up
+    while _on_final_failed was releasing the fallback files, or the worker was killed between
+    marking the job failed and releasing. Such a customer would wait forever on "Preparing your
+    final photo". At start-up, for each one:
+      - no render_final ever failed for this upload (and a final model is set): queue a fresh one;
+      - otherwise: release the preview-model files now (as _on_final_failed would have).
+    A job still queued or processing is left alone: jobs.claim retakes a processing job whose
+    worker died once its lock expires. Returns (order id, "requeued" | "released") per order.
+    """
+    s_cfg = get_settings()
+    done: list[tuple[uuid.UUID, str]] = []
+    with SessionLocal() as s:
+        candidates = s.scalars(select(Order.id).where(Order.status == "paid",
+                                                      Order.released_at.is_(None))).all()
+        for order_id in candidates:
+            # Row lock, re-read: two workers starting together handle each order once (the
+            # second waits here, then sees the first one's new job and skips).
+            order = s.get(Order, order_id, with_for_update=True, populate_existing=True)
+            original = order_flow.latest_original(s, order_id)
+            if order is None or original is None or not order_flow.awaiting_final(order):
+                s.rollback()
+                continue
+            statuses = set(s.scalars(select(Job.status).where(Job.photo_id == original.id,
+                                                              Job.job_type == "render_final")))
+            if statuses & {"queued", "processing"}:
+                s.rollback()  # on its way
+                continue
+            if s_cfg.final_bg_model and "failed" not in statuses:
+                jobs.enqueue(s, order.id, original.id, job_type="render_final",
+                             payload={"force_final": original.approved_at is not None})
+                action = "requeued"
+            else:
+                order_flow.hand_out(s, order)
+                action = "released"
+            s.commit()
+            log.warning("order %s was paid but stuck waiting for its final files: %s", order_id, action)
+            done.append((order_id, action))
+    return done
+
+
 # ------------------------------------------------------------------ main loop
 
 
@@ -353,6 +400,10 @@ def main(argv: list[str] | None = None) -> None:
     rules.init_rules()
     with SessionLocal() as s:
         sync_rules(s)
+    try:
+        recover_stuck_finals()
+    except Exception:  # noqa: BLE001 - never stop the worker from starting; retried next start
+        log.exception("startup recovery of stuck paid orders failed")
     s_cfg = get_settings()
     executor = PoolExecutor()
     log.info("worker started (job types: %s, timeout %ss, max attempts %d). Ctrl+C to stop.",

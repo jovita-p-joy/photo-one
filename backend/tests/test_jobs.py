@@ -80,7 +80,7 @@ def test_two_workers_never_take_the_same_job(db):
     first, second = queue_jobs(2)
     # Worker A claims inside a transaction it keeps open (row lock held)...
     a = SessionLocal()
-    row_a = a.execute(jobs.CLAIM_SQL, {"lock_s": 60}).first()
+    row_a = a.execute(jobs.CLAIM_SQL, {"lock_s": 60, "final_lock_s": 60}).first()
     assert row_a.id == first
     # ...worker B, at the same moment, skips the locked row instead of waiting or duplicating.
     with SessionLocal() as b:
