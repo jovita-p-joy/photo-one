@@ -3,7 +3,7 @@
 FastAPI + PostgreSQL 16. All commands below are **PowerShell**, run from `backend\`.
 
 ```powershell
-cd C:\Projects\photo-one\backend
+cd backend   # from the repo root (e.g. F:\Portfolio\photo-one)
 ```
 
 ## 1. Create and activate the virtual environment (Python 3.12)
