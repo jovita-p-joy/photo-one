@@ -149,6 +149,19 @@ def jpeg_b64(rgb, width: int = THUMB_WIDTH) -> str:
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
+def edge_score(analysis, doc) -> dict | None:
+    """Edge-quality numbers (engine/edge_quality.py) of the cut-out on the edits document's
+    target colour; None if there is no cut-out. A metric only: no verdict depends on it."""
+    from engine.edge_quality import measure
+
+    target = doc.background.target
+    if analysis.bg is None or not target:
+        return None
+    q, _ = measure(analysis.image, analysis.bg.alpha, analysis.foreground, target,
+                   analysis.face.face, analysis.bg.crop_box)
+    return q.to_dict()
+
+
 def run_all(rows: list[dict], docs: dict[str, object]):
     """Analyse each photo once, then process it for each group's document."""
     from engine.image_io import load_image
@@ -164,7 +177,7 @@ def run_all(rows: list[dict], docs: dict[str, object]):
         analysis = analyse(image)
         analyse_ms = (time.perf_counter() - t) * 1000
         photo = {"name": row["photo"], "note": row["note"], "thumb": jpeg_b64(image),
-                 "analyse_ms": analyse_ms, "runs": []}
+                 "analyse_ms": analyse_ms, "runs": [], "edge": edge_score(analysis, docs["edits"])}
         for group in GROUPS:
             doc = docs[group]
             t = time.perf_counter()
@@ -205,7 +218,11 @@ def summary(runs: list[Run], photos: list[dict]) -> dict:
     n_photos = max(len(photos), 1)
     analyse_ms = sum(p["analyse_ms"] for p in photos) / n_photos
     docs_ms = sum(r.ms for r in runs) / n_photos
+    edges = [p["edge"] for p in photos if p.get("edge")]
     return {
+        "edge_halo_px": sum(e["halo_px"] + e["probe_halo_px"] for e in edges),
+        "edge_hole_px": sum(e["hole_px"] for e in edges),
+        "edge_grey_px": sum(e["grey_px"] for e in edges),
         "runs": len(runs),
         "good_rejected": sum(r.good_rejected for r in runs),
         "good_total": sum(r.expected_verdict == "pass" for r in runs),
@@ -296,13 +313,16 @@ def render(photos: list[dict], runs: list[Run], s: dict, docs: dict) -> str:
                " + missed fails<br>(lower is better)</span></div>")
     out.append(f"<div class='tile'><b>{s['total_ms'] / 1000:.1f} s</b><span>average per photo<br>"
                f"analyse {s['analyse_ms'] / 1000:.1f} s + both documents {s['docs_ms'] / 1000:.1f} s</span></div>")
+    out.append(f"<div class='tile'><b>{s['edge_halo_px']} / {s['edge_hole_px']} / {s['edge_grey_px']}</b>"
+               "<span>edge quality, all photos: halo px (target + dark probe) / hole px (hair top) / "
+               "old-wall px<br>(lower is better; a metric, not a check)</span></div>")
     out.append("</div>")
 
     # ---- overall table
     out.append("<h2>Every photo</h2><p>Red row = a good photo rejected. Yellow row = any other mismatch "
                "(wrong verdict, or the right verdict for the wrong reasons). Click an image to enlarge it.</p>")
     out.append("<table><tr><th>photo</th><th>doc</th><th>expected</th><th>actual</th><th>failed</th>"
-               "<th>warned</th><th>wrong checks</th><th>debug image</th><th>time</th></tr>")
+               "<th>warned</th><th>wrong checks</th><th>debug image</th><th>time</th><th>edge quality</th></tr>")
     for p in photos:
         for i, r in enumerate(p["runs"]):
             cls = "rejected" if r.good_rejected else "mismatch" if r.mismatch else ""
@@ -315,10 +335,15 @@ def render(photos: list[dict], runs: list[Run], s: dict, docs: dict) -> str:
             first = (f"<td rowspan='{len(p['runs'])}'>{_img(p['thumb'], p['name'])}<br><b>{_e(p['name'])}</b>"
                      f"<br><small>{_e(p['note'])}</small><br><small>analyse {p['analyse_ms'] / 1000:.1f} s</small></td>"
                      if i == 0 else "")
+            edge = p.get("edge")
+            edge_td = ((f"<td rowspan='{len(p['runs'])}'><small>" + (
+                f"halo {edge['halo_px']} (probe {edge['probe_halo_px']})<br>holes {edge['hole_px']}<br>"
+                f"old wall {edge['grey_px']}<br>fine hair {edge['strand_px']}" if edge else "no cut-out")
+                + "</small></td>") if i == 0 else "")
             out.append(f"<tr class='{cls}'>{first}<td>{_e(r.group)}<br><small>{_e(r.doc)}</small></td>"
                        f"<td>{exp}</td><td>{_lvl(r.actual_verdict)}</td><td>{_e(' '.join(r.failed_ids)) or '-'}</td>"
                        f"<td>{_e(' '.join(r.warned_ids)) or '-'}</td><td>{'<br>'.join(wrong) or '-'}</td>"
-                       f"<td>{_img(r.debug_b64, r.photo + ' ' + r.doc)}</td><td>{r.ms / 1000:.1f} s</td></tr>")
+                       f"<td>{_img(r.debug_b64, r.photo + ' ' + r.doc)}</td><td>{r.ms / 1000:.1f} s</td>{edge_td}</tr>")
     out.append("</table>")
 
     # ---- per check
@@ -393,7 +418,8 @@ def main(argv: list[str] | None = None) -> int:
     args.out.write_text(render(photos, runs, s, docs), encoding="utf-8")
     print(f"\ngood photos rejected: {s['good_rejected']}/{s['good_total']}   false fails: {s['false_fails']}   "
           f"missed fails: {s['missed_fails']}   missed warns: {s['missed_warns']}   verdicts correct: {s['verdict_ok']}/{s['runs']}   "
-          f"avg {s['total_ms'] / 1000:.1f} s/photo")
+          f"avg {s['total_ms'] / 1000:.1f} s/photo   edge halo/hole/old-wall px: "
+          f"{s['edge_halo_px']}/{s['edge_hole_px']}/{s['edge_grey_px']}")
     print(f"saved {args.out.resolve()}")
     return 0
 
