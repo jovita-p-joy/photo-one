@@ -182,6 +182,8 @@ def test_refine_edge_never_lowers_alpha_inside_protected_face(monkeypatch):
     # Inside `protect` the result must equal guided-filter-only (halo rule switched off).
     monkeypatch.setattr(config, "HALO_MIN_LUMA", 2.0)
     monkeypatch.setattr(config, "HALO_FULL_LUMA", 2.0)
+    monkeypatch.setattr(config, "HALO_MIN_CONTRAST", 5.0)   # contrast gate off too
+    monkeypatch.setattr(config, "HALO_FULL_CONTRAST", 6.0)
     guided_only = refine_edge(alpha, guide, band)
     assert np.allclose(out[leak], guided_only[leak])
     assert out[leak].min() > 0.1                         # i.e. not removed as a halo

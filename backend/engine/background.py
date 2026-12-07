@@ -81,7 +81,11 @@ def get_bg_session(model: str | None = None):
                 )
             import onnxruntime as ort  # imported here so importing this module stays cheap
 
-            _sessions[model] = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+            so = ort.SessionOptions()
+            if model in config.BG_LOW_MEMORY_MODELS:
+                so.enable_cpu_mem_arena = False   # free each buffer after use (see config)
+                so.enable_mem_pattern = False
+            _sessions[model] = ort.InferenceSession(str(path), so, providers=["CPUExecutionProvider"])
             # The colour-spill step's one-off load also belongs to "model loading".
             warm_up_foreground()
     return _sessions[model]
@@ -180,6 +184,44 @@ def face_hull_mask(face: FaceData, shape: tuple[int, int], offset: tuple[int, in
     m = np.zeros(shape, np.uint8)
     cv2.fillConvexPoly(m, hull, 1)
     return m.astype(bool)
+
+
+@dataclass
+class Zones:
+    """Where hair-style and shoulder-style edge treatment apply (crop-sized arrays).
+
+    hair:     rows above the chin, outside the face landmark hull (hair, hijab, ears). Holes
+              here are closed and old-wall pixels recoloured.
+    shoulder: 0-1 weight, 0 above SHOULDER_BELOW_CHIN eye-to-chin distances below the chin,
+              rising to 1 over SHOULDER_RAMP of that distance (a soft seam, not a hard row).
+    face:     the landmark hull: never recoloured, never thinned.
+    """
+    hair: np.ndarray
+    shoulder: np.ndarray
+    face: np.ndarray
+
+
+def zones(face: FaceData, shape: tuple[int, int], offset: tuple[int, int] = (0, 0)) -> Zones:
+    """Zones for an array of `shape` whose top-left is `offset` (x, y) in the full image."""
+    h, w = shape
+    kp = face.key_points
+    eye_y = (kp.left_eye.y + kp.right_eye.y) / 2 - offset[1]
+    chin_y = kp.chin.y - offset[1]
+    d = max(chin_y - eye_y, 1.0)
+    rows = np.arange(h, dtype=np.float32)[:, None]
+    hull = face_hull_mask(face, shape, offset)
+    hair = np.broadcast_to(rows < chin_y, shape) & ~hull
+    start = chin_y + config.SHOULDER_BELOW_CHIN * d
+    ramp = np.clip((rows - start) / max(config.SHOULDER_RAMP * d, 1.0), 0.0, 1.0)
+    shoulder = np.broadcast_to(ramp, shape).astype(np.float32)
+    return Zones(hair, shoulder, hull)
+
+
+def model_px(crop_shape: tuple[int, int]) -> float:
+    """Image pixels per model-mask pixel for a crop (the mask is predicted at MODEL_INPUT on
+    the long side and upscaled), at least 1. Edge sizes are set in model pixels and scaled
+    with this, so a 4000 px photo gets the same edge as a 1000 px one, relative to the head."""
+    return max(max(crop_shape) / config.MODEL_INPUT, 1.0)
 
 
 @dataclass(frozen=True)
@@ -281,23 +323,39 @@ def refine_edge(
     mean = cv2.boxFilter(luma, -1, k)
     var = np.maximum(cv2.boxFilter(luma * luma, -1, k) - mean * mean, 0.0)
     w = var / (var + eps)
-    a[b] = np.clip(w[b] * gf[b] + (1.0 - w[b]) * a0[b], 0.0, 1.0)
+    # Where the photo is flat (hair and wall the same grey), the model's wide soft ramp is
+    # only its uncertainty, not real see-through hair: shown on white it is a grey rim
+    # ending in a hard step at the solid interior. There we steepen the ramp around its 0.5
+    # line (slope x HAIR_FLAT_SHARPEN), which keeps the outline where the model put it but
+    # makes it a narrow edge. Where the photo does show an edge, the guided filter decides.
+    k_sharp = config.HAIR_FLAT_SHARPEN
+    flat = np.clip(0.5 + (a0 - 0.5) * k_sharp, 0.0, 1.0)
+    a[b] = np.clip(w[b] * gf[b] + (1.0 - w[b]) * flat[b], 0.0, 1.0)
 
-    # How strongly the halo fix applies: 0 below HALO_MIN_LUMA, rising to 1 at HALO_FULL_LUMA.
-    # A soft ramp, not a hard cut, so pixels just either side of the threshold are treated
-    # alike (a hard cut leaves salt-and-pepper holes in an off-white wall).
+    # B from clearly-background pixels. F only from pixels well INSIDE the person (alpha
+    # > 0.95 and eroded by the band width): the model sometimes labels a strip of wall
+    # next to the hair as person, and those pixels must not count as "person colour".
+    b_col, b_w = _local_mean_colour(img, a0 < 0.05, sigma)
+    inner = cv2.erode((a0 > 0.95).astype(np.uint8), _disk(config.EDGE_BAND_PX)).astype(bool)
+    f_col, f_w = _local_mean_colour(img, inner, sigma)
+
+    # How strongly the halo fix applies, the larger of two soft ramps (soft, not a hard cut,
+    # so pixels just either side of a threshold are treated alike; a hard cut leaves
+    # salt-and-pepper holes in an off-white wall):
+    # - brightness: 0 below HALO_MIN_LUMA, 1 from HALO_FULL_LUMA (a light wall or lamp);
+    # - contrast: 0 below HALO_MIN_CONTRAST, 1 from HALO_FULL_CONTRAST, the colour distance
+    #   between the nearby person and nearby background. This catches a MID-GREY wall behind
+    #   dark hair (the grey ring at the hair top), which the brightness ramp never reached.
+    #   Where person and wall look alike the projection below is unreliable, so it stays off.
     lo, hi = config.HALO_MIN_LUMA, config.HALO_FULL_LUMA
     gate = np.clip((luma - lo) / max(hi - lo, 1e-6), 0.0, 1.0)
+    contrast = np.linalg.norm(f_col - b_col, axis=2)
+    clo, chi = config.HALO_MIN_CONTRAST, config.HALO_FULL_CONTRAST
+    gate = np.maximum(gate, np.clip((contrast - clo) / max(chi - clo, 1e-6), 0.0, 1.0))
     gate[~b] = 0.0
     if protect is not None:
         gate[protect[box]] = 0.0
     if gate.any():
-        # B from clearly-background pixels. F only from pixels well INSIDE the person (alpha
-        # > 0.95 and eroded by the band width): the model sometimes labels a strip of wall
-        # next to the hair as person, and those pixels must not count as "person colour".
-        b_col, b_w = _local_mean_colour(img, a0 < 0.05, sigma)
-        inner = cv2.erode((a0 > 0.95).astype(np.uint8), _disk(config.EDGE_BAND_PX)).astype(bool)
-        f_col, f_w = _local_mean_colour(img, inner, sigma)
         # From here on only the gated pixels (a few % of the box) are computed.
         idx = np.nonzero(gate)
         bc, fc, px, g = b_col[idx], f_col[idx], img[idx], gate[idx]
@@ -314,13 +372,15 @@ def refine_edge(
 
 
 def clean_mask(
-    alpha: np.ndarray, face_mask: np.ndarray, guide: np.ndarray | None = None
+    alpha: np.ndarray, face_mask: np.ndarray, guide: np.ndarray | None = None, zones: Zones | None = None
 ) -> tuple[np.ndarray, CleanStats]:
     """Keep only the person whose face is in face_mask; fill holes; refine and soften the edge;
     make the interior fully opaque.
 
     alpha, face_mask (and guide, the RGB photo crop) are the same size. guide=None skips the
-    photo-based edge refinement (used by the model-free tests). Returns new alpha + stats.
+    photo-based edge refinement (used by the model-free tests). zones (see zones()) turns on
+    the hair-hole closing and shoulder smoothing; None = the same edge treatment everywhere.
+    Returns new alpha + stats.
     """
     binary = alpha > config.MASK_THRESHOLD
     total_fg = int(binary.sum())
@@ -367,11 +427,37 @@ def clean_mask(
     in_band = out[band]
     uncertain = ((in_band > config.UNCERTAIN_LOW) & (in_band < config.UNCERTAIN_HIGH)).mean() if in_band.size else 0.0
 
+    # c2) Hair zone: close see-through pockets ("grey patches" at the hair top). A grey-level
+    #     closing (dilate, then erode, with a small disk) only ever RAISES alpha: pockets and
+    #     notches narrower than the disk fill up, while the outer edge and any strand sticking
+    #     out keep their values (closing never lowers a pixel).
+    scale = model_px(out.shape)
+    if zones is not None:
+        r = max(1, round(config.HAIR_CLOSE_MODEL_PX * scale))
+        closed = cv2.morphologyEx(out, cv2.MORPH_CLOSE, _disk(r))
+        out = np.where(zones.hair, np.maximum(out, closed), out).astype(np.float32)
+
     # d) Soften: a ~1 px Gaussian removes stair-steps from the upscaled mask.
     out = cv2.GaussianBlur(out, (0, 0), config.EDGE_FEATHER_SIGMA_PX)
-    # e) Refine the edge band against the photo (hair strands back, bright halos out).
+    # e) Refine the edge band against the photo (hair strands back, bright halos out). Not on
+    #    the shoulders: clothes have no strands, and there the per-pixel halo rule only
+    #    notched the outline (ragged shoulders, part 15 diagnosis).
     if guide is not None:
-        out = refine_edge(out, guide, band, protect=face_mask)
+        hair_band = band if zones is None else band & (zones.shoulder < 0.5)
+        out = refine_edge(out, guide, hair_band, protect=face_mask)
+    # e2) Shoulder zone: a smooth outline. Close small notches in the 0.5 outline, blur it,
+    #     then turn the blur back into a narrow soft edge: with a Gaussian of sigma s, the
+    #     blurred step rises by 1/(s*sqrt(2*pi)) per px at the outline, so multiplying by
+    #     s*sqrt(2*pi)/edge_px makes the 0-to-1 transition about edge_px wide. Blended in by
+    #     the zone weight, so there is no seam at the zone's top.
+    if zones is not None and zones.shoulder.any():
+        b = cv2.morphologyEx((out > config.MASK_THRESHOLD).astype(np.uint8), cv2.MORPH_CLOSE,
+                             _disk(max(1, round(config.SHOULDER_CLOSE_MODEL_PX * scale))))
+        s = config.SHOULDER_SMOOTH_MODEL_PX * scale
+        blurred = cv2.GaussianBlur(b.astype(np.float32), (0, 0), s)
+        k = s * np.sqrt(2 * np.pi) / max(config.SHOULDER_EDGE_MODEL_PX * scale, 1.0)
+        smooth = np.clip(0.5 + (blurred - 0.5) * k, 0.0, 1.0)
+        out = (zones.shoulder * smooth + (1.0 - zones.shoulder) * out).astype(np.float32)
     # f) Solid interior: every pixel more than INTERIOR_SOLID_PX inside the outline is fully
     #    the person. distanceTransform gives each person pixel its distance to the nearest
     #    background pixel. The outline is taken from the alpha as it is NOW (after refinement
@@ -409,8 +495,9 @@ def remove_background(image: np.ndarray, face_result: FaceMeasurement, model: st
     timing["upscale"] = t_pred["upscale"]
 
     t = time.perf_counter()
-    face_mask = face_hull_mask(face, crop_alpha.shape, offset=(int(box.x), int(box.y)))
-    crop_alpha, stats = clean_mask(crop_alpha, face_mask, guide=crop)
+    z = zones(face, crop_alpha.shape, offset=(int(box.x), int(box.y)))
+    face_mask = z.face
+    crop_alpha, stats = clean_mask(crop_alpha, face_mask, guide=crop, zones=z)
     alpha = np.zeros((h, w), np.float32)
     alpha[ys, xs] = crop_alpha  # everything outside the crop is background
 
@@ -458,8 +545,64 @@ def warm_up_foreground() -> None:
             _fg_warm = True
 
 
-def estimate_foreground(image: np.ndarray, alpha: np.ndarray, crop_box: Box | None = None) -> np.ndarray:
+def colour_band(alpha: np.ndarray) -> np.ndarray:
+    """The pixels whose colour estimate_foreground may change (and edge_quality scores):
+    within EDGE_BAND_PX of the 0.5 outline, plus every partly transparent pixel."""
+    return edge_band(alpha > config.MASK_THRESHOLD, config.EDGE_BAND_PX) | ((alpha > 0) & (alpha < 1))
+
+
+def person_luma_limit(rgb01: np.ndarray, alpha: np.ndarray) -> np.ndarray:
+    """Per pixel: the brightness (0-1) of the BRIGHTEST solid person pixel within
+    PERSON_LUMA_RADIUS_PX; 0 where none is that close.
+
+    Solid = alpha > 0.95 and at least EDGE_BAND_PX inside the outline (edge pixels may still
+    be mixed with the wall). The maximum, not the average: next to a white collar and dark
+    hair, an edge pixel as light as the collar is fine; only lighter than everything near
+    it (and than the new background) is a halo. Grey dilation = maximum over a disk.
+    """
+    inner = cv2.erode((alpha > 0.95).astype(np.uint8), _disk(config.EDGE_BAND_PX)).astype(bool)
+    luma = np.where(inner, _luma(rgb01), 0.0).astype(np.float32)
+    return cv2.dilate(luma, _disk(config.PERSON_LUMA_RADIUS_PX))
+
+
+def decontaminate(rgb01: np.ndarray, fg: np.ndarray, alpha: np.ndarray, zones: Zones) -> None:
+    """Remove what is left of the old background from the edge colours, in place.
+
+    rgb01: the original crop (0-1); fg: estimate_foreground's colours for the same crop
+    (modified); alpha: the crop's final alpha.
+    1. Recolour old wall kept as hair: in the hair zone (never the face), a pixel whose
+       ORIGINAL colour is close to the nearby background and far from the nearby person
+       colour is a piece of wall the mask kept (a grey patch at the hair top). Its colour
+       becomes the local hair colour.
+    2. Brightness cap in the edge band: no colour may be brighter than the brightest solid
+       person pixel nearby (+ FG_LUMA_TOL). The result is alpha*fg + (1-alpha)*new_bg, a mix
+       of two colours that are both no brighter than max(person, new background), so no
+       edge pixel can come out lighter than both: no halo, by construction. Only the
+       brightness is scaled down (the hue stays).
+    """
+    sigma = config.HALO_COLOUR_SIGMA_PX
+    inner = cv2.erode((alpha > 0.95).astype(np.uint8), _disk(config.EDGE_BAND_PX)).astype(bool)
+    f_col, f_w = _local_mean_colour(rgb01, inner, sigma)
+    b_col, b_w = _local_mean_colour(rgb01, alpha < 0.05, sigma)
+    d_bg = np.linalg.norm(rgb01 - b_col, axis=2)
+    d_fg = np.linalg.norm(rgb01 - f_col, axis=2)
+    wall = (zones.hair & ~zones.face & (alpha > 0) & (b_w > 0.01) & (f_w > 0.01)
+            & (d_bg < config.WALL_BG_DIST) & (d_fg > config.WALL_FG_DIST))
+    fg[wall] = f_col[wall]
+
+    band = colour_band(alpha) & ~zones.face
+    limit = person_luma_limit(rgb01, alpha) + config.FG_LUMA_TOL
+    luma = _luma(fg)
+    over = band & (limit > config.FG_LUMA_TOL) & (luma > limit)   # only where a person pixel was seen
+    fg[over] *= (limit[over] / np.maximum(luma[over], 1e-6))[:, None]
+
+
+def estimate_foreground(image: np.ndarray, alpha: np.ndarray, crop_box: Box | None = None,
+                        face: FaceData | None = None) -> np.ndarray:
     """True foreground colours (float32 H x W x 3, 0-1), fixed only along the edge.
+
+    With `face`, also decontaminate() the crop (old wall in the hair recoloured, edge
+    brightness capped).
 
     At a soft edge a pixel is a mix: pixel = alpha*person + (1-alpha)*old_background.
     Blending that pixel onto white leaves a tint of the old background (a "halo").
@@ -476,7 +619,7 @@ def estimate_foreground(image: np.ndarray, alpha: np.ndarray, crop_box: Box | No
     box = crop_box or Box(0, 0, w, h)
     ys, xs = _slices(box)
     a = alpha[ys, xs]
-    band = edge_band(a > config.MASK_THRESHOLD, config.EDGE_BAND_PX) | ((a > 0) & (a < 1))
+    band = colour_band(a)
     sub = _band_slices(band, config.FG_PAD_PX)
     if sub is None:
         return fg
@@ -494,6 +637,10 @@ def estimate_foreground(image: np.ndarray, alpha: np.ndarray, crop_box: Box | No
         # pymatting works in float32 internally, so pass float32 (no float64 copy).
         est = estimate_foreground_ml(region, a_sub.astype(np.float32))
     region[b_sub] = np.clip(est[b_sub], 0.0, 1.0)
+    if face is not None:
+        crop_rgb = image[ys, xs].astype(np.float32) / 255.0
+        z = zones(face, a.shape, offset=(int(box.x), int(box.y)))
+        decontaminate(crop_rgb, fg[ys, xs], a, z)   # fg[ys, xs] is a view: changed in place
     return fg
 
 

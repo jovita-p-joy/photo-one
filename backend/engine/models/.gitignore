@@ -1,0 +1,4 @@
+# Model files are large binaries fetched by scripts/download_models.py or made by
+# scripts/quantize_model.py (incl. its .onnx.data weights file).
+*
+!.gitignore

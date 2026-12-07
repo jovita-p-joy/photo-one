@@ -185,7 +185,7 @@ def analyse(image: np.ndarray, model: str | None = None) -> Analysis:
     bg = remove_background(image, face, model)
     timing["background"] = _ms(t)
     t = time.perf_counter()
-    fg = estimate_foreground(image, bg.alpha, bg.crop_box)
+    fg = estimate_foreground(image, bg.alpha, bg.crop_box, face.face)
     timing["foreground"] = _ms(t)
     head = measure_head_top(bg.alpha, face.face)
     return Analysis(image, face, bg, fg, head, timing)

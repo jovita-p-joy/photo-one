@@ -24,6 +24,9 @@ onnxruntime==1.32.0
 # Foreground colour estimation at the cut-out edge, so no halo of the old background
 # remains (estimate_foreground_ml). Pulls in numba + scipy.
 pymatting==1.1.16
+# Tooling only (scripts/quantize_model.py): onnxruntime's int8 quantizer reads and writes the
+# model graph with this package. The API and worker never import it.
+onnx==1.23.2
 
 # Web layer (parts 7-9)
 # Database migrations.

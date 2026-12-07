@@ -4,18 +4,20 @@ hair-top and shoulder crops, per photo and per model.
 From backend\ (PowerShell):
     python scripts\edge_debug.py --export-upload in-passport     (once: copies the latest upload
                                                                    for that document from storage)
-    python scripts\edge_debug.py [--models isnet-general-use birefnet-portrait] [--save-before]
+    python scripts\edge_debug.py [--models isnet-general-use birefnet-portrait-int8] [--tag after]
     python scripts\edge_debug.py --time birefnet-portrait --runs 3   (timing only)
 
 Inputs: the photos named in EXAMPLES (eval\photos) plus every image in eval\edge_debug\inputs.
-Output: eval\edge_debug\ (gitignored: real faces)
-    <photo>__<model>.png   rows = hair top, left shoulder, right shoulder; columns = original,
+Output: eval\edge_debug\<tag>\ (gitignored: real faces); --out picks another eval\edge_debug
+folder (the gallery's "before" run executes this script in a worktree of the old code and
+writes into the main folder).
+    <photo>__<model>__edges.png
+                           rows = hair top, left shoulder, right shoulder; columns = original,
                            raw model alpha, cleaned alpha, uncertain band (magenta), result on the
                            target colour, result on the dark probe colour, problem map
                            (red = halo, orange = probe halo, yellow = hole, cyan = grey/old wall)
-    scores.json            edge-quality numbers per photo x model
-    before\                with --save-before: the current results (target + probe composites
-                           and scores), kept for the before/after gallery
+    <photo>__<model>__target.png / __probe.png / __alpha.npy   for scripts\quality_gallery.py
+    scores.json            edge-quality numbers and zoom boxes per photo x model
 """
 from __future__ import annotations
 
@@ -48,7 +50,8 @@ PANEL = 280  # px, width of each zoomed panel
 
 
 def example_paths() -> list[Path]:
-    paths = [EVAL / "photos" / n for n in EXAMPLES if (EVAL / "photos" / n).exists()]
+    photos = OUT.parent / "photos"   # eval\photos next to the output folder
+    paths = [photos / n for n in EXAMPLES if (photos / n).exists()]
     if INPUTS.exists():
         paths += sorted(p for p in INPUTS.iterdir() if p.suffix.lower() in (".jpg", ".jpeg", ".png"))
     return paths
@@ -127,7 +130,7 @@ def grey3(a: np.ndarray) -> np.ndarray:
     return np.repeat((np.clip(a, 0, 1) * 255).astype(np.uint8)[..., None], 3, axis=2)
 
 
-def run_one(path: Path, model: str, save_before: bool) -> dict:
+def run_one(path: Path, model: str, tag: str) -> dict:
     img = load_image(path)
     fm = find_face(img)
     if fm.face is None:
@@ -138,7 +141,10 @@ def run_one(path: Path, model: str, save_before: bool) -> dict:
     bg = remove_background(img, fm, model)
     t_bg = time.perf_counter() - t
     t = time.perf_counter()
-    fg = estimate_foreground(img, bg.alpha, bg.crop_box)
+    try:
+        fg = estimate_foreground(img, bg.alpha, bg.crop_box, face)
+    except TypeError:   # the pre-fix engine (gallery "before" worktree) takes no face
+        fg = estimate_foreground(img, bg.alpha, bg.crop_box)
     t_fg = time.perf_counter() - t
     # The raw model alpha again (cheap for the debug: same crop; only for the picture). For
     # birefnet this doubles the time, so it is skipped and the cleaned alpha shown instead.
@@ -177,14 +183,15 @@ def run_one(path: Path, model: str, save_before: bool) -> dict:
     width = max(r.shape[1] for r in rows)
     sheet = np.vstack([np.pad(r, ((0, 4), (0, width - r.shape[1]), (0, 0)), constant_values=255) for r in rows])
     OUT.mkdir(parents=True, exist_ok=True)
-    Image.fromarray(sheet).save(OUT / f"{path.stem}__{model}.png")
-    if save_before:
-        bdir = OUT / "before"
-        bdir.mkdir(parents=True, exist_ok=True)
-        Image.fromarray(out_t).save(bdir / f"{path.stem}__{model}__target.png")
-        Image.fromarray(out_p).save(bdir / f"{path.stem}__{model}__probe.png")
-        np.save(bdir / f"{path.stem}__{model}__alpha.npy", bg.alpha.astype(np.float16))
-    return {**q.to_dict(), "background_s": round(t_bg, 1), "model_s": round(bg.timing_ms["model"] / 1000, 1),
+    tdir = OUT / tag
+    tdir.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(sheet).save(tdir / f"{path.stem}__{model}__edges.png")
+    # For the gallery: the results, the mask, and the face points it needs to find the crops.
+    Image.fromarray(out_t).save(tdir / f"{path.stem}__{model}__target.png")
+    Image.fromarray(out_p).save(tdir / f"{path.stem}__{model}__probe.png")
+    np.save(tdir / f"{path.stem}__{model}__alpha.npy", bg.alpha.astype(np.float16))
+    return {**q.to_dict(), "regions": {k: list(map(int, v)) for k, v in regions(face, bg.alpha).items()},
+            "background_s": round(t_bg, 1), "model_s": round(bg.timing_ms["model"] / 1000, 1),
             "foreground_s": round(t_fg, 2), "uncertain_edge_frac": round(bg.flags.uncertain_edge_frac, 3)}
 
 
@@ -203,12 +210,16 @@ def time_model(model: str, runs: int, paths: list[Path]) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--models", nargs="+", default=["isnet-general-use"])
-    ap.add_argument("--save-before", action="store_true")
+    ap.add_argument("--tag", default="after", help="sub-folder for this run: before / after")
+    ap.add_argument("--out", type=Path, help="output folder (default eval\\edge_debug)")
     ap.add_argument("--export-upload", metavar="SLUG")
     ap.add_argument("--time", metavar="MODEL")
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--only", nargs="+", help="photo stems to run (default: all examples)")
     args = ap.parse_args()
+    global OUT, INPUTS
+    if args.out:
+        OUT, INPUTS = args.out, args.out / "inputs"
     if args.export_upload:
         export_upload(args.export_upload)
         return 0
@@ -218,18 +229,16 @@ def main() -> int:
     if args.time:
         time_model(args.time, args.runs, paths)
         return 0
-    scores_file = OUT / "scores.json"
+    scores_file = OUT / args.tag / "scores.json"
     scores = json.loads(scores_file.read_text()) if scores_file.exists() else {}
     for model in args.models:
         for p in paths:
-            r = run_one(p, model, args.save_before)
+            r = run_one(p, model, args.tag)
             scores.setdefault(p.stem, {})[model] = r
             print(f"{p.stem:24} {model:18} {r}")
         release_bg_session(model)
-    OUT.mkdir(parents=True, exist_ok=True)
+    scores_file.parent.mkdir(parents=True, exist_ok=True)
     scores_file.write_text(json.dumps(scores, indent=1))
-    if args.save_before:
-        (OUT / "before" / "scores.json").write_text(json.dumps(scores, indent=1))
     return 0
 
 

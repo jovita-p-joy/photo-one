@@ -44,6 +44,14 @@ BG_MODELS = {
         "std": (0.229, 0.224, 0.225),
         "sigmoid": True,
     },
+    # 8-bit copy of birefnet-portrait made by scripts/quantize_model.py (MatMul weights int8;
+    # its weights live in the .onnx.data file next to it). Same input normalisation.
+    "birefnet-portrait-int8": {
+        "file": MODELS_DIR / "birefnet-portrait-int8.onnx",
+        "mean": (0.485, 0.456, 0.406),
+        "std": (0.229, 0.224, 0.225),
+        "sigmoid": True,
+    },
     "isnet-general-use": {
         "file": MODELS_DIR / "isnet-general-use.onnx",
         "mean": (0.5, 0.5, 0.5),
@@ -51,6 +59,16 @@ BG_MODELS = {
         "sigmoid": False,
     },
 }
+
+# Model used for the FINAL (paid) files, made after payment by the worker's render_final job.
+# Previews and checks keep BG_MODEL (fast). If this model fails (error, out of memory, timeout)
+# the final files fall back to the BG_MODEL ones. The API setting FINAL_BG_MODEL overrides it.
+FINAL_BG_MODEL = "birefnet-portrait-int8"
+
+# ONNX Runtime keeps a memory pool ("arena") of every buffer it ever needed; BiRefNet's peak
+# is several GB, so on an 8 GB machine the pool itself runs out. These models run with the
+# pool off: each buffer is freed after its layer (slightly slower, much lower peak).
+BG_LOW_MEMORY_MODELS = {"birefnet-portrait", "birefnet-portrait-int8"}
 
 # Both models take a fixed 1024 x 1024 input.
 MODEL_INPUT = 1024
@@ -86,6 +104,10 @@ EDGE_BAND_PX = 6
 # = follows the photo more closely, larger = smoother.
 GUIDED_RADIUS_PX = 4
 GUIDED_EPS = 1e-3
+# Where the photo is flat (no brightness edge to follow), the model's soft ramp is steepened
+# by this factor around 0.5 (1 = unchanged). The webcam test photo's ramp was ~10 px wide
+# over identical grey hair and wall (a grey rim on white); x3 makes it ~3-4 px. PROVISIONAL.
+HAIR_FLAT_SHARPEN = 3.0
 # Halo fix: in the edge band, bright pixels get their alpha lowered if their colour is closer
 # to the local background than to the person (e.g. a ceiling light or a light wall seen
 # through the hair). It starts at HALO_MIN_LUMA (brightness 0-1) and is fully on from
@@ -96,10 +118,35 @@ HALO_FULL_LUMA = 0.80
 # Must reach past a typical hair fringe (15-30 px) to clear background on one side and
 # clear person on the other.
 HALO_COLOUR_SIGMA_PX = 16.0
+# ...and also wherever the nearby person and nearby background colours differ by at least
+# HALO_MIN_CONTRAST (RGB distance, 0-1 scale), fully from HALO_FULL_CONTRAST: a mid-grey wall
+# behind dark hair, which the brightness ramp above never reaches (the grey ring at the hair
+# top, part 15 diagnosis). PROVISIONAL: tune with scripts/edge_debug.py.
+HALO_MIN_CONTRAST = 0.15
+HALO_FULL_CONTRAST = 0.30
+# Edge zones (background.zones), in eye-to-chin distances: the shoulder treatment starts
+# SHOULDER_BELOW_CHIN below the chin and is fully on SHOULDER_RAMP further down.
+SHOULDER_BELOW_CHIN = 0.3
+SHOULDER_RAMP = 0.2
+# Sizes in MODEL pixels (scaled to the photo by background.model_px). PROVISIONAL.
+HAIR_CLOSE_MODEL_PX = 4         # hair zone: see-through pockets up to this radius are closed
+SHOULDER_CLOSE_MODEL_PX = 6     # shoulder zone: notches up to this radius are closed
+SHOULDER_SMOOTH_MODEL_PX = 1.5  # shoulder zone: outline smoothed with this Gaussian sigma
+SHOULDER_EDGE_MODEL_PX = 1.0    # ...then given a soft edge about this wide
 # Colour-spill fix (estimate_foreground) runs on the bounding box of the edge band plus this
 # padding, shrunk so its long side is at most FG_MAX_SIDE px (speed; alpha stays full size).
 FG_PAD_PX = 16
 FG_MAX_SIDE = 1024
+# Decontamination (background.decontaminate), PROVISIONAL:
+# - edge colours are capped at the brightness of the brightest solid person pixel within
+#   PERSON_LUMA_RADIUS_PX (it must reach past the EDGE_BAND_PX-deep edge), plus FG_LUMA_TOL;
+# - in the hair zone, a pixel within WALL_BG_DIST (RGB distance, 0-1 scale) of the nearby
+#   background colour and more than WALL_FG_DIST from the nearby hair colour is old wall
+#   kept as hair, and is recoloured with the hair colour.
+PERSON_LUMA_RADIUS_PX = 20
+FG_LUMA_TOL = 0.0
+WALL_BG_DIST = 0.08
+WALL_FG_DIST = 0.15
 # Alpha values in this range are "uncertain" (neither clearly person nor background).
 UNCERTAIN_LOW = 0.1
 UNCERTAIN_HIGH = 0.9
@@ -125,8 +172,6 @@ EDGE_Q_OPAQUE = 0.95
 # person colour.
 EDGE_Q_GREY_BG_DIST = 0.08
 EDGE_Q_GREY_FG_DIST = 0.15
-# Shoulder zone starts this many eye-to-chin distances below the chin.
-EDGE_Q_SHOULDER_BELOW_CHIN = 0.3
 
 # ---- Top of head (engine/head.py) ------------------------------------------
 # hair_top scans a column band of +/- this share of the face width around the face centre...
