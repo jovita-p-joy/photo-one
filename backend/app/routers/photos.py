@@ -99,7 +99,9 @@ def photo_status(photo_id: uuid.UUID, response: Response, session: Session = Dep
     if photo is None or photo.kind != "original":
         raise HTTPException(404, "Photo not found.")
     load_order_for(session, user, photo.order_id)  # 404 unless the caller may see the order
-    job = session.scalar(select(Job).where(Job.photo_id == photo.id).order_by(Job.created_at.desc()))
+    # The photo's check job (a later render_final job for the same photo is not its status).
+    job = session.scalar(select(Job).where(Job.photo_id == photo.id, Job.job_type == "process_photo")
+                         .order_by(Job.created_at.desc()))
     response.headers["Cache-Control"] = "no-store"
     job_out = None
     if job is not None:

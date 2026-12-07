@@ -4,6 +4,10 @@
 Loop: claim a job from the jobs table -> run it -> record the result. Job types:
     process_photo   the engine (in the child process, see below) -> files, checks, report,
                     then the order's next status (app/services/order_flow.py)
+    render_final    after payment / approval: the final files again with FINAL_BG_MODEL (slow,
+                    own timeout), then the order is released; falls back to the process_photo
+                    files if that model fails. Run it in a second worker so photo checks never
+                    wait behind it:  python -m app.worker --only render_final
     send_email      render + send one queued email (in this process: it is quick I/O)
 
 Why a child process: a job must be stoppable after job_timeout_s, and a Python thread cannot
@@ -35,7 +39,7 @@ from app.database import SessionLocal
 from app import emails
 from app.models import DocumentRuleVersion, Order, Photo, ValidationResult
 from app.services import jobs, order_flow, processing
-from app.services.orders import latest_attempt
+from app.services.orders import FINAL_KINDS, latest_attempt
 from app.storage import CONTENT_TYPES, get_storage
 
 log = logging.getLogger("photo_one.worker")
@@ -171,6 +175,18 @@ def _on_failed(claimed: jobs.ClaimedJob) -> None:
             s.commit()
 
 
+def _on_final_failed(claimed: jobs.ClaimedJob) -> None:
+    """render_final out of attempts: release the preview-model files anyway (paid customer)."""
+    with SessionLocal() as s:
+        order = s.get(Order, claimed.order_id, with_for_update=True)
+        original = s.get(Photo, claimed.photo_id)
+        if (order and original and order_flow.awaiting_final(order)
+                and latest_attempt(s, order.id) == original.attempt):
+            log.warning("job %s: render_final gave up, releasing the preview-model files", claimed.id)
+            order_flow.hand_out(s, order)
+            s.commit()
+
+
 def _force_final(claimed: jobs.ClaimedJob) -> bool:
     return bool((claimed.payload or {}).get("force_final"))
 
@@ -183,6 +199,92 @@ def _run_process_photo(claimed: jobs.ClaimedJob, executor, compute: Callable) ->
                        s_cfg.job_timeout_s)
     _save_outputs(claimed, out)
     return f"engine {out.status}/{out.verdict}"
+
+
+def _run_render_final(claimed: jobs.ClaimedJob, executor, compute: Callable) -> str:
+    """Re-make the final files with the final background model, then release the order.
+
+    Whatever happens to the model (error, out of memory, timeout, or a result that is not
+    deliverable), the customer gets files: the preview-model files made by process_photo stay
+    and are released, and the reason is logged and kept in jobs.result. Only a failure in OUR
+    part (database, storage) makes the job retry.
+    """
+    s_cfg = get_settings()
+    with SessionLocal() as s:
+        order = s.get(Order, claimed.order_id)
+        original = s.get(Photo, claimed.photo_id)
+        current = (order is not None and original is not None and order_flow.awaiting_final(order)
+                   and latest_attempt(s, order.id) == original.attempt)
+    if not current:
+        # Refunded, re-uploaded or already released meanwhile: nothing to do.
+        with SessionLocal() as s:
+            if not jobs.mark_done(s, claimed, {"skipped": "order no longer waiting for its final files"}):
+                raise RuntimeError("claim lost (job taken over after its lock expired)")
+            s.commit()
+        return "skipped (order changed)"
+
+    model = s_cfg.final_bg_model
+    data, rule, subject = _load_inputs(claimed)
+    out, reason = None, None
+    try:
+        out = executor.run(compute, (data, rule, subject, _force_final(claimed), model,
+                                     s_cfg.final_model_keep_loaded), s_cfg.final_job_timeout_s)
+        if not out.deliverable:
+            reason = f"final model result not deliverable (status {out.status}, verdict {out.verdict})"
+            out = None
+    except Exception as e:  # noqa: BLE001 - any model failure falls back, see docstring
+        reason = f"{type(e).__name__}: {e}"[:500]
+    if reason:
+        log.warning("job %s: final render with %s failed, releasing the preview-model files: %s",
+                    claimed.id, model, reason)
+    _save_final(claimed, out, {"final_model": out.model if out else _preview_model(),
+                               "requested_model": model, "fallback_reason": reason,
+                               "seconds": out.seconds if out else None})
+    return f"final {'with ' + model if out else 'FALLBACK to preview model'}"
+
+
+def _preview_model() -> str:
+    """The model process_photo made the (fallback) files with."""
+    from engine import config as engine_config
+
+    return engine_config.BG_MODEL
+
+
+def _save_final(claimed: jobs.ClaimedJob, out, result: dict) -> None:
+    """New final files (if any) replace the attempt's preview-model ones, and the order is
+    released, in ONE transaction; files written are deleted again if it fails."""
+    storage = get_storage()
+    written: list[str] = []
+    try:
+        with SessionLocal() as s:
+            order = s.get(Order, claimed.order_id, with_for_update=True)
+            original = s.get(Photo, claimed.photo_id)
+            if out is not None:
+                # Retire the preview-model finals of this attempt (kept on disk, like any
+                # retired output; see admin approve), then add the new ones.
+                for p in s.scalars(select(Photo).where(
+                        Photo.order_id == order.id, Photo.attempt == original.attempt,
+                        Photo.kind.in_(FINAL_KINDS), Photo.deleted_at.is_(None))):
+                    p.deleted_at = order_flow.now()
+                for f in out.files:
+                    p = Photo(order_id=order.id, kind=f.kind, output_id=f.output_id, attempt=original.attempt,
+                              format=f.format, width_px=f.width, height_px=f.height,
+                              size_kb=max(1, round(len(f.data) / 1024)))
+                    p.id = uuid.uuid4()
+                    p.storage_key = _key(order.id, p.id, f.format)
+                    storage.save(p.storage_key, f.data, CONTENT_TYPES[f.format])
+                    written.append(p.storage_key)
+                    s.add(p)
+            if not jobs.mark_done(s, claimed, result):
+                raise RuntimeError("claim lost (job taken over after its lock expired)")
+            # Re-check under the row lock: a refund may have landed while the model ran.
+            if order_flow.awaiting_final(order) and latest_attempt(s, order.id) == original.attempt:
+                order_flow.hand_out(s, order)
+            s.commit()
+    except Exception:
+        for key in written:
+            storage.delete(key)
+        raise
 
 
 def _run_send_email(claimed: jobs.ClaimedJob, executor, compute: Callable) -> str:
@@ -198,13 +300,16 @@ def _run_send_email(claimed: jobs.ClaimedJob, executor, compute: Callable) -> st
 # job_type -> handler(claimed, executor, compute) -> short log text
 HANDLERS: dict[str, Callable] = {
     "process_photo": _run_process_photo,
+    "render_final": _run_render_final,
     "send_email": _run_send_email,
 }
 
 
 def run_once(executor, compute: Callable = processing.compute,
-             job_types: tuple[str, ...] | None = None) -> bool:
-    """Claim and process one job (of these types, if given). False if there was nothing to do."""
+             job_types: tuple[str, ...] | None = None,
+             compute_final: Callable = processing.compute_final) -> bool:
+    """Claim and process one job (of these types, if given). False if there was nothing to do.
+    compute / compute_final: the engine functions (tests pass fakes)."""
     with SessionLocal() as s:
         claimed = jobs.claim(s, job_types)
     if claimed is None:
@@ -215,7 +320,7 @@ def run_once(executor, compute: Callable = processing.compute,
         handler = HANDLERS.get(claimed.job_type)
         if handler is None:
             raise ValueError(f"unknown job type {claimed.job_type!r}")
-        what = handler(claimed, executor, compute)
+        what = handler(claimed, executor, compute_final if claimed.job_type == "render_final" else compute)
         log.info("job %s (%s): done in %.1fs, %s", claimed.id, claimed.job_type,
                  time.perf_counter() - t0, what)
     except Exception as e:
@@ -226,6 +331,8 @@ def run_once(executor, compute: Callable = processing.compute,
         log.warning("job %s attempt %d failed (%s): %s", claimed.id, claimed.attempts, status, e)
         if status == "failed" and claimed.job_type == "process_photo":
             _on_failed(claimed)
+        elif status == "failed" and claimed.job_type == "render_final":
+            _on_final_failed(claimed)
     return True
 
 

@@ -5,6 +5,8 @@ invalid jump (e.g. 'draft' -> 'paid') is refused instead of silently happening.
                                       -> reupload_requested   verdict fail / no outputs (retake email)
     ready_for_payment | payment_failed | pending_payment -checkout-> pending_payment
     pending_payment -webhook completed-> paid (+ released)   verdict pass, approved fail, or review off
+        "released" = released_at set: at once, or (FINAL_BG_MODEL set) when the render_final
+        job has re-made the final files with the best background model (see release())
                                        -> needs_review       verdict warn and review_warn_before_release
     pending_payment -webhook failed-> payment_failed
     needs_review -admin approve-> paid (+ released);   -admin reject-> reupload_requested
@@ -77,7 +79,8 @@ def latest_report(session: Session, order_id: uuid.UUID) -> dict | None:
     original = latest_original(session, order_id)
     if original is None:
         return None
-    return session.scalar(select(Job.result).where(Job.photo_id == original.id, Job.status == "done")
+    return session.scalar(select(Job.result).where(Job.photo_id == original.id, Job.status == "done",
+                                                   Job.job_type == "process_photo")
                           .order_by(Job.created_at.desc()).limit(1))
 
 
@@ -104,12 +107,34 @@ def needs_review(session: Session, order: Order) -> bool:
 
 
 def release(session: Session, order: Order) -> None:
-    """Hand out the final files and email the download link."""
-    from app.emails import queue_download_ready  # late import: emails imports order helpers
+    """The order may have its final files: status paid, then either hand them out now, or
+    (FINAL_BG_MODEL set) queue a render_final job that re-makes them with the best background
+    model and hands them out when it finishes (hand_out). Meanwhile the order is "paid" with
+    released_at empty: the order page says the final photo is being prepared."""
+    from app.config import get_settings
+    from app.services import jobs
 
     set_status(order, "paid")
+    original = latest_original(session, order.id)
+    if get_settings().final_bg_model and original is not None:
+        # force_final: an admin approved a FAIL verdict, so the final files are made anyway.
+        jobs.enqueue(session, order.id, original.id, job_type="render_final",
+                     payload={"force_final": original.approved_at is not None})
+    else:
+        hand_out(session, order)
+
+
+def hand_out(session: Session, order: Order) -> None:
+    """Release the final files: downloads allowed from now on, and the "ready" email."""
+    from app.emails import queue_download_ready  # late import: emails imports order helpers
+
     order.released_at = now()
     queue_download_ready(session, order)
+
+
+def awaiting_final(order: Order) -> bool:
+    """Paid, files not handed out yet: a render_final job for it may still apply."""
+    return order.status == "paid" and order.released_at is None
 
 
 def after_payment(session: Session, order: Order) -> None:

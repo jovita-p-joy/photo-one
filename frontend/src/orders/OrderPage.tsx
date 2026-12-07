@@ -26,8 +26,9 @@ function viewOf(o: Order): View {
       return {tone: 'act', title: 'Awaiting payment', body: "Your last payment didn't go through — you have not been charged. You can try again."};
     case 'pending_payment':
       return {tone: 'wait', title: 'Awaiting payment', body: "If you've just paid, this updates in a moment. Otherwise you can finish paying below."};
+    case 'paid': // paid but not released yet: the final photo is being made (render_final job)
+      return {tone: 'wait', title: 'Preparing your final photo', body: 'Thanks for paying! We are making your final, full-quality photo (about 2–3 minutes). This page updates by itself, and we will email you when it is ready.'};
     case 'needs_review':
-    case 'paid':
       return {tone: 'wait', title: 'Being reviewed', body: "Thanks for paying! Our team is giving your photo a quick check. We'll email you as soon as it's ready — usually within a few hours."};
     case 'refunded':
       return {tone: 'off', title: 'Refunded', body: 'This order was refunded. Contact us if you have any questions.'};

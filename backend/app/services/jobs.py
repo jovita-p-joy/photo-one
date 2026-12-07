@@ -28,7 +28,8 @@ _CLAIM = """
        SET status = 'processing',
            attempts = attempts + 1,
            started_at = now(),
-           locked_until = now() + make_interval(secs => :lock_s)
+           locked_until = now() + make_interval(secs => CASE WHEN job_type = 'render_final'
+                                                             THEN :final_lock_s ELSE :lock_s END)
      WHERE id = (
             SELECT id FROM jobs
              WHERE ((status = 'queued' AND run_after <= now())
@@ -70,7 +71,9 @@ def enqueue(session: Session, order_id: uuid.UUID | None, photo_id: uuid.UUID | 
 def claim(session: Session, job_types: tuple[str, ...] | None = None) -> ClaimedJob | None:
     """Take the next runnable job (of these types, if given), or None. Commits."""
     s = get_settings()
-    params: dict = {"lock_s": s.job_timeout_s + s.job_lock_grace_s}
+    # The lock must outlast the job's own timeout, and render_final has a longer one.
+    params: dict = {"lock_s": s.job_timeout_s + s.job_lock_grace_s,
+                    "final_lock_s": s.final_job_timeout_s + s.job_lock_grace_s}
     if job_types:
         params["types"] = list(job_types)
     row = session.execute(CLAIM_TYPES_SQL if job_types else CLAIM_SQL, params).first()

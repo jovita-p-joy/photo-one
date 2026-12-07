@@ -268,7 +268,8 @@ def approve(order_id: uuid.UUID, body: NoteIn, session: Session = Depends(get_se
     note = body.note.strip()
     if order.status == "needs_review":
         order_flow.release(session, order)
-        result = "released"
+        # "preparing": the final render job runs first and releases the files when done.
+        result = "released" if order.released_at else "preparing"
     elif order.verdict == "fail" and order.status == "reupload_requested":
         if not note:
             raise HTTPException(422, "A note is required to override a failed photo: say why it is acceptable.")

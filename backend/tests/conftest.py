@@ -22,6 +22,9 @@ _main_url = make_url(Settings().database_url)
 TEST_DB = f"{_main_url.database}_test"
 TEST_URL = _main_url.set(database=TEST_DB).render_as_string(hide_password=False)
 os.environ["DATABASE_URL"] = TEST_URL
+# No final render by default (orders are released at payment, as before part 15); the
+# render_final tests switch it on with the final_render fixture.
+os.environ["FINAL_BG_MODEL"] = ""
 get_settings.cache_clear()
 
 

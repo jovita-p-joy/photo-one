@@ -8,6 +8,8 @@ from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from engine import config as engine_config
+
 # backend/ folder; resolve .env from here so it works from any working directory.
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 
@@ -61,6 +63,17 @@ class Settings(BaseSettings):
     # Wait before retry n (1-based); the last value repeats.
     job_retry_backoff_s: list[int] = [10, 60]
     worker_poll_s: float = 1.0
+    # Final files (after payment / admin approval) are re-made with this background model
+    # by a render_final job; empty = no final render, the files made with the preview model
+    # (engine BG_MODEL) are released at once. Default: engine/config.py FINAL_BG_MODEL.
+    final_bg_model: str = engine_config.FINAL_BG_MODEL
+    # The final render is slow (8-bit BiRefNet ~1.5-2 min on a laptop CPU, plus ~40 s to load):
+    # its own timeout, so the photo-check timeout above stays short. On timeout or any error
+    # the preview-model files are released instead (see app/worker.py).
+    final_job_timeout_s: int = 600
+    # Keep the final model loaded in the worker's engine process between jobs (faster next
+    # final, but it holds several GB). Off: it is freed after each final render.
+    final_model_keep_loaded: bool = False
 
     # ---- Files ----
     signed_url_ttl_s: int = 300

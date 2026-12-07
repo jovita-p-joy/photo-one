@@ -151,3 +151,49 @@ def compute(original_jpeg: bytes, rule: dict, subject: str, watermark_text: str,
     }
     checks = [to_json(c.to_dict()) for c in shown + verify]
     return EngineOutput(result.status, result.verdict, report, checks, files)
+
+
+@dataclass
+class FinalOutput:
+    """Result of compute_final: the deliverable files made with the final background model."""
+    deliverable: bool                 # the files may replace the preview-model ones
+    status: str
+    verdict: str
+    model: str
+    files: list[OutFile]
+    seconds: float
+
+
+def compute_final(original_jpeg: bytes, rule: dict, subject: str, force_final: bool, model: str,
+                  keep_loaded: bool = False) -> FinalOutput:
+    """The final (paid) files again, with the best background model (render_final job).
+
+    Same pipeline as compute(), only the background model differs, so the crop can move by a
+    few pixels (the hair top comes from the mask) and every verify check runs again on the
+    new files. If the new result is not deliverable (the better mask changed a verdict to
+    fail), the worker keeps the preview-model files: a paid customer always gets photos.
+    keep_loaded=False frees the model afterwards (it holds several GB; see app/config.py).
+    """
+    import time
+
+    from engine.background import release_bg_session
+
+    t = time.perf_counter()
+    document = Document.model_validate(rule)
+    image = load_image(original_jpeg)
+    try:
+        result = process_document(analyse(image, model), document, age_group=AGE_GROUPS[subject])
+    finally:
+        if not keep_loaded:
+            release_bg_session(model)
+    files: list[OutFile] = []
+    deliverable = result.status == "final" or (force_final and result.status == "preview")
+    if deliverable:
+        for f in result.files:
+            files.append(OutFile("processed", f.output_id, f.format, f.data, *f.size))
+        if result.sheet is not None:
+            sw, sh = result.sheet.rgb.shape[1], result.sheet.rgb.shape[0]
+            files.append(OutFile("print_sheet", "sheet", "jpg", result.sheet.jpeg, sw, sh))
+            files.append(OutFile("print_sheet", "sheet", "pdf", result.sheet.pdf, sw, sh))
+    return FinalOutput(deliverable, result.status, result.verdict, model, files,
+                       round(time.perf_counter() - t, 1))
