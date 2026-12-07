@@ -11,6 +11,7 @@ from PIL import Image
 
 from conftest import PHOTO, create_order, pay, upload
 
+from app.config import get_settings
 from app.worker import InlineExecutor, run_once
 from engine import config
 from engine.background import bg_model_available
@@ -48,7 +49,10 @@ def test_full_flow_with_the_real_engine(client):
     assert files["previews"], "one watermarked preview per output"
     preview = client.get(files["previews"][0]["url"])
     assert preview.status_code == 200
-    assert max(Image.open(io.BytesIO(preview.content)).size) <= 600
+    assert max(Image.open(io.BytesIO(preview.content)).size) <= get_settings().preview_max_px
+    # Head-size guides for each cropped output, as fractions of its height.
+    for g in files["guides"].values():
+        assert g["top_min"] < g["top_max"] < g["chin"] <= 1
 
     if report["status"] != "final":
         assert order_now["status"] == "reupload_requested"

@@ -83,7 +83,20 @@ export type FileOut = {
   expires_in_s: number;
 };
 
-export type Files = {order_status: OrderStatus; paid: boolean; previews: FileOut[]; finals: FileOut[]};
+/**
+ * Head-size guide lines of one output, as fractions of its height (0 = top edge, 1 = bottom).
+ * The head top must lie between top_min and top_max; top and chin are where they were measured.
+ */
+export type Guide = {top_min: number; top_max: number; top: number; chin: number};
+
+export type Files = {
+  order_status: OrderStatus;
+  paid: boolean;
+  previews: FileOut[];
+  finals: FileOut[];
+  /** output_id -> guides; {} for photos checked before guides existed. */
+  guides: Record<string, Guide>;
+};
 
 export type Checkout = {redirect_url: string; amount_due_aed: string; points_redeemed: number; payment_id: string};
 

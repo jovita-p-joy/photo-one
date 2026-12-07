@@ -3,8 +3,9 @@ import {api, ApiError, errorText} from '../api/client';
 import {pollPhoto} from '../api/poll';
 import type {Files, Order, PhotoStatus, Report} from '../api/types';
 import {readOrderId, saveOrderId} from '../flow/order';
-import {cameraUrl, orderUrl, outputName, payUrl} from '../flow/links';
+import {cameraUrl, orderUrl, payUrl} from '../flow/links';
 import {btn, ErrorNote, FlowPage, Loading, Panel} from '../ui/kit';
+import {PreviewGallery} from '../ui/PreviewViewer';
 
 const orderId = readOrderId();
 const photoParam = new URLSearchParams(location.search).get('photo');
@@ -215,21 +216,8 @@ function Previews({files}: {files: Files}) {
   }
   return (
     <Panel className="p-3 md:order-1">
-      <ul className={`grid gap-3 ${files.previews.length > 1 ? 'grid-cols-2' : ''}`}>
-        {files.previews.map((f) => (
-          <li key={f.id} className="flex flex-col items-center">
-            <img
-              src={f.url}
-              alt={`Preview: ${outputName(f.output_id)} (watermarked)`}
-              width={f.width_px ?? undefined}
-              height={f.height_px ?? undefined}
-              className="h-auto max-h-[min(56svh,520px)] w-auto max-w-full rounded-[10px] bg-white object-contain shadow-sm"
-            />
-            <span className="mt-1.5 text-[12.5px] text-ink/55">{outputName(f.output_id)}</span>
-          </li>
-        ))}
-      </ul>
-      <p className="mt-2 text-center text-[12px] text-ink/45">Preview — the watermark is removed after payment.</p>
+      <PreviewGallery previews={files.previews} guides={files.guides ?? {}} />
+      <p className="mt-2 text-center text-[12px] text-ink/45">Tap a photo to zoom · the watermark is removed after payment.</p>
     </Panel>
   );
 }

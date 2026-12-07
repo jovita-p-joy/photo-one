@@ -5,6 +5,7 @@ import type {FileOut, Files, Order} from '../api/types';
 import {cameraUrl, checkUrl, outputName, payUrl} from '../flow/links';
 import {orderIdFromPath, saveOrderId} from '../flow/order';
 import {aed, btn, ErrorNote, Loading, Panel, SitePage, Spinner} from '../ui/kit';
+import {PreviewGallery} from '../ui/PreviewViewer';
 
 const orderId = orderIdFromPath();
 
@@ -170,8 +171,10 @@ function OrderView({order, files, lost}: {order: Order; files: Files | null; los
             </>
           )}
         </dl>
-        {files && files.previews[0] && !order.released && (
-          <img src={files.previews[0].url} alt="Preview of your photo (watermarked)" className="mx-auto mt-4 max-h-[260px] w-auto rounded-[10px] bg-white shadow-sm" />
+        {files && files.previews.length > 0 && !order.released && (
+          <div className="mt-4">
+            <PreviewGallery previews={files.previews} guides={files.guides ?? {}} compact />
+          </div>
         )}
       </Panel>
     </div>
