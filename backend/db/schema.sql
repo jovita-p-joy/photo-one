@@ -44,6 +44,7 @@ CREATE TABLE users (
   role           user_role   NOT NULL DEFAULT 'customer',
   is_guest       BOOLEAN     NOT NULL DEFAULT FALSE,
   email_verified_at TIMESTAMPTZ,            -- proves the email: links earlier guest orders
+  token_version  INTEGER NOT NULL DEFAULT 0, -- in every session token; logout adds 1 (revokes them)
   created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
