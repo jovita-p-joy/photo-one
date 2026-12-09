@@ -89,7 +89,11 @@ def main(argv: list[str] | None = None) -> int:
            "the dark <b>probe</b> background shows a light glow that white hides. <b>Holes</b> = see-through "
            "pixels inside the hair outline above the eyes. <b>Old-wall pixels</b> = the old background's colour "
            "shown as hair. Fewer is better for all three; <b>fine-hair px</b> = soft strands kept outside the "
-           "outline (more = finer hair edge). Click any image to enlarge.</p>",
+           "outline (more = finer hair edge). Click any image to enlarge.</p>"
+           "<p><b>Read the pictures, not only the numbers.</b> The scores look at the edge band only: they do "
+           "not see a missing arm, a notch cut into the shoulder or a flap of wall kept beside the hair (isnet "
+           "does all three on these photos; 8-bit BiRefNet does none). BiRefNet's higher hole count on some "
+           "photos is mostly see-through between real hair strands at the rim.</p>",
            "<table><tr><th>photo</th>" + "".join(f"<th>{html.escape(r[2])}</th>" for r in RUNS) + "</tr>"]
 
     for photo in photos:
