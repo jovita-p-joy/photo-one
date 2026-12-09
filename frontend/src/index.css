@@ -166,6 +166,9 @@ body {
 
 /* A phone held sideways: little height, so the camera page puts its buttons beside the camera. */
 @custom-variant short-landscape (@media (orientation: landscape) and (max-height: 540px));
+/* Small or short screens (e.g. a 360x640 phone): the camera tips card drops its details so
+   "Start camera" stays on screen. */
+@custom-variant short (@media (max-height: 720px));
 
 @media (prefers-reduced-motion: reduce) {
   .grain { animation: none; }

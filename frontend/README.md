@@ -107,7 +107,8 @@ and the face model into `public/mediapipe/` and `public/models/` (gitignored).
   so the server always has room to crop.
 - **Preview shown at the camera's own shape** (no `object-fit: cover` cropping): what you see is
   what is captured, and the SVG overlay (viewBox = frame size) lines up exactly. The preview is
-  mirrored with CSS; the captured photo is not.
+  mirrored (front camera) and zoomed (helper mode) with one CSS transform on video + overlay
+  together; the captured photo is neither.
 - **Detection on the main thread at ~15/s** with `requestVideoFrameCallback`; the `<video>` keeps
   playing on its own. A Web Worker was not worth the Safari complexity yet.
 - **Portrait screens ask for 1080×1920** instead of 1920×1080: asking a portrait camera for a
@@ -115,6 +116,24 @@ and the face model into `public/mediapipe/` and `public/models/` (gitignored).
 - **HEIC**: accepted; when the browser can't preview it (Chrome on Windows) we show a file card.
   The server reads HEIC (pillow_heif), so no 2–3 MB decoder in the page.
 - **Live limits a little stricter than the server's**, so a green photo also passes the server.
+- **Two capture modes, chosen on the tips card** (remembered for the visit):
+  *Someone else takes it* (default, recommended) uses the back camera at its full 4:3 sensor
+  (ideal 4096×3072) with the helper ~1.5 m away — less nose distortion than arm's length, and a
+  sharper camera. *Selfie* is unchanged (front camera, mirrored). Only a front camera is mirrored.
+- **Helper-mode guide sized for the distance**: head px ≈ 0.75 × frame long side × 23 cm / 150 cm
+  (typical 26 mm-equivalent main camera), accepted 0.72–1.45× of that (≈1.05–2.1 m). Never below
+  the pixels the most-enlarged output needs (`maxUpscale` 1.8; server warns at 2.0), so a
+  low-resolution camera asks the helper to come closer. The *preview* is zoomed (≤2.5×) so the
+  small face is visible; the captured photo is always the whole frame. Messages talk to the helper
+  ("Move the phone a little to the right", "Step back a little — about 1.5 m away").
+- **Light**: face brightness 80–200 (was 72–205); even light = darker/brighter face half — below
+  0.60 blocks, below 0.65 a non-blocking hint; backlight = ≥15 % of the background beside/above
+  the head clipped and the face ≥70 luma darker. Backlight is only a hint on its own (a clipped
+  white wall looks the same) but becomes the reason given when the face is too dark.
+  Hints show after ~0.5 s and hide after ~1 s, so they don't flicker.
+- **Tips card before the camera**: plain light wall, face a window, no glasses, neutral face,
+  someone else holds the phone. Short screens (≤720 px high) show titles only; phones held
+  sideways get two columns, so "Start camera" is always on screen.
 - **Upload**: "Use this photo" sends it to `POST /api/photos` (XHR, for the progress bar) and polls
   `GET /api/photos/{id}` until checked; a wrong type / too big file is refused as soon as it's picked.
 

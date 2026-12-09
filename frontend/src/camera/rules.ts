@@ -13,6 +13,7 @@ type RuleOutput = {
   crop: boolean;
   width_mm?: number | null;
   height_mm?: number | null;
+  dpi?: number | null;
   width_px?: number | null;
   height_px?: number | null;
   min_width_px?: number | null;
@@ -37,6 +38,9 @@ export type GuideRules = {
   headPctRange: [number, number];
   /** Final photo width / height. */
   aspect: number;
+  /** Height in pixels of the tallest output the server crops (print: mm at its dpi). The live
+   *  guide checks the head has enough camera pixels for it. */
+  outputHeightPx: number;
   editsAllowed: boolean;
   eyesOpenRequired: boolean;
   poseRelaxed: boolean;
@@ -74,6 +78,12 @@ export function toGuide(doc: RuleDoc, subject: Subject, source: GuideRules['sour
   const groups = subject === 'baby' ? [doc.children.under_10, doc.children.under_6, doc.children.under_1] : subject === 'child' ? [doc.children.under_10] : [];
   const flag = (k: keyof ChildFlags) => groups.map((g) => g?.[k]).find((v) => v != null);
 
+  // Pixels the tallest cropped output needs (print without a dpi: 300, the usual print rule).
+  const outputHeightPx = Math.max(
+    0,
+    ...doc.outputs.filter((o) => o.crop).map((o) => o.height_px ?? o.min_height_px ?? ((o.height_mm ?? 0) / 25.4) * (o.dpi ?? 300)),
+  );
+
   const [lo, hi] = doc.head.height_pct;
   return {
     slug: doc.slug,
@@ -81,6 +91,7 @@ export function toGuide(doc: RuleDoc, subject: Subject, source: GuideRules['sour
     headPct: (lo + hi) / 2,
     headPctRange: [lo, hi],
     aspect: w / h,
+    outputHeightPx,
     editsAllowed: doc.edits_allowed,
     eyesOpenRequired: flag('eyes_open_required') ?? true,
     poseRelaxed: Boolean(flag('pose_relaxed') || flag('gaze_relaxed')),
@@ -93,7 +104,7 @@ export function toGuide(doc: RuleDoc, subject: Subject, source: GuideRules['sour
 // Copied from backend/engine/rules/*.json (only the fields above). The server's copy wins
 // whenever it is reachable, so admin edits there are used as soon as the API runs.
 
-const print = (width_mm: number, height_mm: number): RuleOutput => ({kind: 'print', crop: true, width_mm, height_mm});
+const print = (width_mm: number, height_mm: number): RuleOutput => ({kind: 'print', crop: true, width_mm, height_mm, dpi: 300});
 const digital = (width_px: number, height_px: number): RuleOutput => ({kind: 'digital', crop: true, width_px, height_px});
 
 const BUILTIN: Record<string, RuleDoc> = Object.fromEntries(

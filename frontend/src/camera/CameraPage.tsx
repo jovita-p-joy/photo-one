@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode} from 'react';
+import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode} from 'react';
 import {api, errorText} from '../api/client';
 import {pollPhoto} from '../api/poll';
 import type {Order, PhotoStatus} from '../api/types';
@@ -11,11 +11,12 @@ import {captureFrame, isHeic, photoFromFile, type Photo} from './capture';
 import {LIVE} from './config';
 import {FaceTracker} from './faceTracker';
 import {GuideOverlay} from './GuideOverlay';
+import type {CaptureMode, View} from './liveChecks';
 import {loadRules, type GuideRules} from './rules';
 import {CAMERA_ERROR_TEXT, useCamera} from './useCamera';
 import {useLiveGuide} from './useLiveGuide';
 
-/** intro: before the "Start camera" tap · live: camera on · review: photo taken or uploaded ·
+/** intro: the tips screen with the mode choice, before the "Start camera" tap · live: camera on · review: photo taken or uploaded ·
  *  checking: sending it (POST /api/photos) and waiting for the server's verdict */
 type Phase = 'intro' | 'live' | 'review' | 'checking';
 
@@ -28,6 +29,24 @@ type Send =
 const selection = readSelection();
 const orderId = readOrderId();
 const retakeMode = new URLSearchParams(location.search).has('retake');
+
+// The chosen capture mode is remembered for this visit (a retake from the check page reloads
+// this page). Default: someone else takes it, the better photo.
+const MODE_KEY = 'photoone.captureMode';
+function readMode(): CaptureMode {
+  try {
+    return sessionStorage.getItem(MODE_KEY) === 'selfie' ? 'selfie' : 'helper';
+  } catch {
+    return 'helper';
+  }
+}
+function saveMode(mode: CaptureMode) {
+  try {
+    sessionStorage.setItem(MODE_KEY, mode);
+  } catch {
+    // storage disabled: the choice lasts until the page is left
+  }
+}
 
 /**
  * Step 2 of the customer flow: guided camera (or upload).
@@ -42,7 +61,12 @@ export function CameraPage() {
   const [photo, setPhoto] = useState<Photo | null>(null);
   const [frame, setFrame] = useState<{w: number; h: number} | null>(null);
   const [capturing, setCapturing] = useState(false);
-  const {videoRef, state: cam, start, stop} = useCamera();
+  const [mode, setMode] = useState<CaptureMode>(readMode);
+  const {videoRef, state: cam, facing, start, stop} = useCamera();
+  // Mirror the preview only for a front camera (like a mirror). A camera that does not say which
+  // way it faces (laptop webcam) is mirrored in selfie mode only.
+  const mirrored = facing === 'user' || (facing === null && mode === 'selfie');
+  const view = useMemo<View>(() => ({mode, mirrored}), [mode, mirrored]);
   const fileRef = useRef<HTMLInputElement>(null);
   const reviewHeadingRef = useRef<HTMLHeadingElement>(null);
   const [send, setSend] = useState<Send | null>(null);
@@ -96,7 +120,7 @@ export function CameraPage() {
     }
   }, [videoRef, stop, capturing]);
 
-  const {ui, guide} = useLiveGuide({active: live, tracker, rules: docRules, videoRef, frame, onAutoCapture: takePhoto});
+  const {ui, guide} = useLiveGuide({active: live, tracker, rules: docRules, videoRef, frame, view, onAutoCapture: takePhoto});
 
   // After a capture/upload, move focus to the review heading (screen readers land there).
   useEffect(() => {
@@ -108,7 +132,11 @@ export function CameraPage() {
 
   function startCamera() {
     setPhase('live');
-    void start();
+    void start(mode);
+  }
+  function chooseMode(m: CaptureMode) {
+    setMode(m);
+    saveMode(m);
   }
   function retake() {
     sendAbort.current?.abort();
@@ -159,12 +187,14 @@ export function CameraPage() {
     ? null
     : trackerFailed || !tracker
       ? trackerFailed
-        ? 'Line up your face with the oval and press the round button'
+        ? mode === 'helper'
+          ? 'Line up the face with the oval and press the round button'
+          : 'Line up your face with the oval and press the round button'
         : 'Getting the face guide ready…'
       : ui.countdown != null
         ? 'Hold still…'
         : (ui.instruction ?? 'Perfect — hold still');
-  const announced = useAnnounce(phase === 'live' ? (ui.countdown != null ? 'Taking photo, hold still' : instruction) : null);
+  const announced = useAnnounce(phase === 'live' ? (ui.countdown != null ? 'Taking photo, hold still' : ui.hint ? `${instruction}. ${ui.hint}` : instruction) : null);
 
   if (!selection || rules === null || !orderId) {
     return (
@@ -226,34 +256,38 @@ export function CameraPage() {
             fill={!(live || phase === 'review' || phase === 'checking')}
             dark={phase !== 'intro'}
           >
-              {/* The video is always in the page (the camera needs the element before it starts). */}
-              <video
-                ref={videoRef}
-                playsInline
-                muted
-                autoPlay
-                className={`absolute inset-0 h-full w-full -scale-x-100 rounded-[14px] bg-ink object-cover ${live ? '' : 'invisible'}`}
-              />
-              {live && guide && (
-                <div className="absolute inset-0 -scale-x-100">
-                  <GuideOverlay guide={guide} tone={ui.ready ? 'ready' : 'neutral'} />
-                </div>
-              )}
+              {/* Video and guide are mirrored (front camera) and zoomed (helper mode: the face is
+                  small at 1.5 m) together, so they always line up. Only the preview changes: the
+                  photo is the camera's whole frame. */}
+              <div className="absolute inset-0" style={{transform: previewTransform(mirrored, live ? (guide?.previewZoom ?? 1) : 1)}}>
+                {/* The video is always in the page (the camera needs the element before it starts). */}
+                <video ref={videoRef} playsInline muted autoPlay className={`absolute inset-0 h-full w-full rounded-[14px] bg-ink object-cover ${live ? '' : 'invisible'}`} />
+                {live && guide && <GuideOverlay guide={guide} tone={ui.ready ? 'ready' : 'neutral'} />}
+              </div>
               {live && (
                 <>
-                  <p
-                    className={`absolute top-3 left-1/2 max-w-[92%] -translate-x-1/2 rounded-full px-4 py-2 text-center text-[15px] leading-snug font-semibold shadow-lg backdrop-blur-md transition-colors sm:text-[17px] ${
-                      ui.ready ? 'bg-paraiba text-ink' : 'bg-bone/90 text-ink'
-                    }`}
-                    aria-hidden
-                  >
-                    {instruction}
-                  </p>
+                  {/* The one instruction, and under it a light hint that does not stop the photo. */}
+                  <div className="absolute top-3 left-1/2 flex w-max max-w-[92%] -translate-x-1/2 flex-col items-center gap-1.5" aria-hidden>
+                    <p
+                      className={`rounded-full px-4 py-2 text-center text-[15px] leading-snug font-semibold shadow-lg backdrop-blur-md transition-colors sm:text-[17px] ${
+                        ui.ready ? 'bg-paraiba text-ink' : 'bg-bone/90 text-ink'
+                      }`}
+                    >
+                      {instruction}
+                    </p>
+                    {ui.hint && ui.countdown == null && (
+                      <p className="rounded-[14px] bg-amber-50/95 px-3.5 py-1.5 text-center text-[13px] leading-snug font-semibold text-amber-950 shadow-lg">
+                        <span className="mr-1.5">☀</span>
+                        {ui.hint}
+                      </p>
+                    )}
+                  </div>
                   {ui.countdown != null && guide && (
                     <span
                       key={ui.countdown}
                       className="display bump absolute text-[min(26vw,140px)] text-white drop-shadow-[0_2px_12px_rgb(0_0_0/0.45)]"
-                      style={{left: '50%', top: `${(guide.oval.cy / guide.frameH) * 100}%`, translate: '-50% -50%'}}
+                      // The oval's centre on screen, after the preview zoom (around the frame's centre).
+                      style={{left: '50%', top: `${50 + (guide.oval.cy / guide.frameH - 0.5) * guide.previewZoom * 100}%`, translate: '-50% -50%'}}
                       aria-hidden
                     >
                       {ui.countdown}
@@ -262,7 +296,7 @@ export function CameraPage() {
                   {docRules?.source === 'builtin' && (
                     <p className="absolute bottom-2 left-2 rounded-full bg-ink/60 px-2.5 py-1 text-[11px] text-bone/85">Using built-in rules (server offline)</p>
                   )}
-                  {cam.status === 'live' && <DebugPanel checks={ui.checks} />}
+                  {cam.status === 'live' && <DebugPanel checks={ui.checks} info={`${view.mode}${mirrored ? ' mirrored' : ''} · ${frame ? `${frame.w}x${frame.h}` : '?'} · zoom ${guide?.previewZoom.toFixed(2) ?? '-'}`} />}
                 </>
               )}
 
@@ -270,7 +304,14 @@ export function CameraPage() {
 
               {phase === 'intro' && (
                 <Centered>
-                  <IntroCard docName={docName} tips={docRules?.tips ?? []} onStart={startCamera} upload={uploadButton('mt-1 text-ink/70 underline-offset-4 hover:underline')} />
+                  <TipsCard
+                    docName={docName}
+                    tips={docRules?.tips ?? []}
+                    mode={mode}
+                    onMode={chooseMode}
+                    onStart={startCamera}
+                    upload={uploadButton('text-ink/70 underline-offset-4 hover:underline')}
+                  />
                 </Centered>
               )}
 
@@ -347,7 +388,7 @@ export function CameraPage() {
           </Panel>
           <Panel className="p-5">
             <p className="text-[11.5px] font-semibold tracking-[0.08em] text-ink/45 uppercase">For a photo that passes</p>
-            <Tips tips={docRules?.tips ?? []} />
+            <Tips tips={docRules?.tips ?? []} mode={mode} />
           </Panel>
           {phase !== 'checking' && uploadButton('border border-ink/15 bg-bone/70 text-ink hover:border-ink/30')}
         </aside>
@@ -459,38 +500,103 @@ function PhotoView({photo, dim}: {photo: Photo; dim: boolean}) {
 }
 const isHeicName = (name: string) => isHeic({name, type: ''} as File);
 
-function IntroCard({docName, tips, onStart, upload}: {docName: string; tips: string[]; onStart: () => void; upload: ReactNode}) {
+/** Preview transform: mirror (front camera) and zoom around the centre (helper mode). */
+function previewTransform(mirrored: boolean, zoom: number): string | undefined {
+  if (!mirrored && zoom === 1) return undefined;
+  return `scale(${mirrored ? -zoom : zoom}, ${zoom})`;
+}
+
+/** The five things that make or break the photo, shown before the camera starts. */
+const TIPS: {icon: string; title: string; body: string}[] = [
+  {icon: '▢', title: 'Plain, light wall', body: 'no pattern, no shadows, nothing behind the head.'},
+  {icon: '☀', title: 'Face a window', body: 'daylight on the face, never a window or lamp behind.'},
+  {icon: '⌀', title: 'No glasses', body: 'take them off; most documents no longer allow them.'},
+  {icon: '◡', title: 'Neutral face', body: 'mouth closed, eyes open, look straight into the lens.'},
+];
+
+function TipsCard(props: {docName: string; tips: string[]; mode: CaptureMode; onMode: (m: CaptureMode) => void; onStart: () => void; upload: ReactNode}) {
+  const {docName, tips, mode, onMode, onStart, upload} = props;
+  const helperTip =
+    mode === 'helper'
+      ? {icon: '⇆', title: 'Someone else holds the phone', body: 'about 1.5 m away (two steps), at eye level.'}
+      : {icon: '⇆', title: 'Better: someone else holds the phone', body: "a selfie at arm's length makes the nose look bigger."};
   return (
-    <div className="w-full max-w-[440px] rounded-[20px] bg-bone p-5 text-ink shadow-xl sm:p-6">
-      <h1 className="display text-[clamp(30px,7vw,40px)] leading-[1.02]">
-        Take your <em className="text-paraiba-deep">photo</em>
-      </h1>
-      <p className="mt-1.5 text-[14px] text-ink/60">For your {docName}. We'll guide you live — the photo is taken automatically when everything is right.</p>
-      <ul className="mt-3 space-y-1.5 text-[13.5px] leading-[1.4] text-ink/75">
-        <li className="flex gap-2">
-          <span className="text-paraiba" aria-hidden>✓</span>Face a window or lamp — light on your face, not behind you
-        </li>
-        <li className="flex gap-2">
-          <span className="text-paraiba" aria-hidden>✓</span>Plain wall behind you, phone at eye level, an arm's length away
-        </li>
-        {tips.slice(0, 2).map((t) => (
-          <li key={t} className="flex gap-2 short-landscape:hidden">
-            <span className="text-paraiba" aria-hidden>✓</span>
-            {t}
-          </li>
-        ))}
-      </ul>
-      <button type="button" onClick={onStart} className="mt-4 h-14 w-full rounded-full bg-ink text-[16px] font-semibold text-bone transition-colors hover:bg-ink-3">
-        Start camera
-      </button>
-      <div className="mt-1 text-center">{upload}</div>
-      <p className="mt-1 text-center text-[12px] text-ink/45">Your camera is used only on this page; nothing is sent until you choose a photo.</p>
+    // Phone held sideways: tips on the left, the choice and "Start camera" on the right.
+    <div className="w-full max-w-[460px] rounded-[20px] bg-bone p-4 text-ink shadow-xl sm:p-6 short-landscape:grid short-landscape:max-w-[720px] short-landscape:grid-cols-2 short-landscape:gap-5 short-landscape:p-4">
+      <div>
+        <h1 className="display text-[clamp(28px,7vw,38px)] leading-[1.02]">
+          Before you <em className="text-paraiba-deep">start</em>
+        </h1>
+        <p className="mt-1 text-[13.5px] text-ink/60 short:text-[12.5px] short-landscape:hidden">For your {docName}. Thirty seconds of setup saves a retake.</p>
+
+        <ul className="mt-3 grid gap-2 short:mt-2 short:gap-1.5">
+          {[...TIPS, helperTip].map((t) => (
+            <li key={t.icon} className="flex items-start gap-3">
+              <span className="grid size-8 shrink-0 place-items-center rounded-full bg-paraiba/20 text-[15px] text-paraiba-deep short:size-6 short:text-[12px]" aria-hidden>
+                {t.icon}
+              </span>
+              <span className="min-w-0 self-center text-[13.5px] leading-[1.35]">
+                <span className="font-semibold">{t.title}</span>
+                {/* Short screens: the titles alone, so "Start camera" stays in view. */}
+                <span className="text-ink/60 short:hidden"> — {t.body}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+        {tips.length > 0 && (
+          <ul className="mt-2.5 space-y-1 border-t border-ink/10 pt-2.5 text-[12.5px] leading-[1.4] text-ink/60 short:hidden">
+            {tips.slice(0, 2).map((t) => (
+              <li key={t} className="flex gap-2">
+                <span className="text-paraiba" aria-hidden>✓</span>
+                {t}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <div className="short-landscape:flex short-landscape:flex-col short-landscape:justify-center">
+        {/* Who takes the photo: decides the camera (back / front) and how the guide talks. */}
+        <fieldset className="mt-3.5 short:mt-2.5 short-landscape:mt-0">
+          <legend className="text-[12px] font-semibold tracking-[0.06em] text-ink/50 uppercase">Who takes the photo?</legend>
+          <div className="mt-1.5 grid grid-cols-2 gap-2">
+            <ModeOption checked={mode === 'helper'} onChange={() => onMode('helper')} title="Someone else" note="Back camera · Recommended" />
+            <ModeOption checked={mode === 'selfie'} onChange={() => onMode('selfie')} title="Selfie" note="Front camera" />
+          </div>
+        </fieldset>
+
+        <button type="button" onClick={onStart} className="mt-3.5 h-14 w-full short:mt-2.5 short:h-12 rounded-full bg-ink text-[16px] font-semibold text-bone transition-colors hover:bg-ink-3">
+          Start camera
+        </button>
+        <div className="mt-1 text-center">{upload}</div>
+        <p className="text-center text-[11.5px] text-ink/45 short:hidden">Your camera is used only on this page; nothing is sent until you choose a photo.</p>
+      </div>
     </div>
   );
 }
 
-function Tips({tips}: {tips: string[]}) {
-  const all = ['Face a window or lamp; no light behind you', 'Plain, light wall behind you', 'Neutral face, mouth closed, look straight at the camera', ...tips];
+function ModeOption({checked, onChange, title, note}: {checked: boolean; onChange: () => void; title: string; note: string}) {
+  return (
+    <label
+      className={`flex min-h-14 cursor-pointer flex-col justify-center rounded-[14px] border px-3 py-2 transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-paraiba ${
+        checked ? 'border-ink bg-ink text-bone' : 'border-ink/15 bg-white/60 text-ink hover:border-ink/35'
+      }`}
+    >
+      <input type="radio" name="capture-mode" className="sr-only" checked={checked} onChange={onChange} />
+      <span className="text-[14.5px] leading-tight font-semibold">{title}</span>
+      <span className={`text-[11.5px] leading-tight ${checked ? 'text-bone/70' : 'text-ink/55'}`}>{note}</span>
+    </label>
+  );
+}
+
+function Tips({tips, mode}: {tips: string[]; mode: CaptureMode}) {
+  const all = [
+    'Face a window — no window or lamp behind you',
+    'Plain, light wall behind you',
+    'No glasses; neutral face, mouth closed',
+    mode === 'helper' ? 'Helper about 1.5 m away, phone at eye level' : 'Phone at eye level, an arm’s length away',
+    ...tips,
+  ];
   return (
     <ul className="mt-2 space-y-1.5">
       {all.slice(0, 6).map((t) => (
@@ -576,12 +682,12 @@ function Controls(props: {
 }
 
 /** ?debug=1: the live check values, for tuning thresholds in config.ts on a real phone. */
-function DebugPanel({checks}: {checks: ReturnType<typeof useLiveGuide>['ui']['checks']}) {
+function DebugPanel({checks, info}: {checks: ReturnType<typeof useLiveGuide>['ui']['checks']; info: string}) {
   if (!new URLSearchParams(location.search).has('debug')) return null;
   return (
     <pre className="absolute right-2 bottom-2 max-w-[60%] overflow-hidden rounded-lg bg-ink/75 p-2 text-[10px] leading-tight text-bone">
       {checks.map((c) => `${c.passed ? '✓' : '✗'} ${c.id} ${c.value ?? ''} / ${JSON.stringify(c.threshold)}`).join('\n') || 'no data'}
-      {`\ninterval ${LIVE.detectIntervalMs} ms`}
+      {`\n${info} · interval ${LIVE.detectIntervalMs} ms`}
     </pre>
   );
 }

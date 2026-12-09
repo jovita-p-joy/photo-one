@@ -4,7 +4,7 @@
  */
 import {FaceLandmarker, FilesetResolver, type FaceLandmarkerResult, type Matrix} from '@mediapipe/tasks-vision';
 import {LIVE} from './config';
-import type {FaceSample, Pt} from './liveChecks';
+import type {FaceSample, LightSample, Pt} from './liveChecks';
 
 // Landmark numbers, same as backend/engine/face.py.
 const IRIS_CENTER_RIGHT = 468; // subject's right eye (image left)
@@ -57,12 +57,12 @@ export class FaceTracker {
   private video: HTMLVideoElement | null = null;
   private rvfc = 0;
   private raf = 0;
-  // Tiny canvas for the face-brightness sample (32x32 px: cheap to read back).
-  private lumaCtx = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
+  // Tiny canvases for the light samples (cheap to read back): the face at 32x32, the whole
+  // frame at 48x48 (squashed to a square: only brightness is read, not shapes).
+  private lumaCtx = smallCanvas(FACE_GRID);
+  private bgCtx = smallCanvas(BG_GRID);
 
-  private constructor(private landmarker: FaceLandmarker) {
-    if (this.lumaCtx) this.lumaCtx.canvas.width = this.lumaCtx.canvas.height = 32;
-  }
+  private constructor(private landmarker: FaceLandmarker) {}
 
   static async create(): Promise<FaceTracker> {
     return new FaceTracker(await createLandmarker());
@@ -117,7 +117,7 @@ export class FaceTracker {
     const lm = r.faceLandmarks[0];
     const zero = {x: 0, y: 0};
     if (r.faceLandmarks.length !== 1 || !lm) {
-      return {faces: r.faceLandmarks.length, rightEye: zero, leftEye: zero, chin: zero, yaw: 0, pitch: 0, blink: 0, luma: null};
+      return {faces: r.faceLandmarks.length, rightEye: zero, leftEye: zero, chin: zero, yaw: 0, pitch: 0, blink: 0, light: null};
     }
     // Landmarks are 0-1 of the frame: convert to frame pixels.
     const px = (i: number): Pt => ({x: lm[i].x * W, y: lm[i].y * H});
@@ -132,27 +132,83 @@ export class FaceTracker {
       yaw: pose.yaw,
       pitch: pose.pitch,
       blink: Math.max(score('eyeBlinkLeft'), score('eyeBlinkRight')),
-      luma: this.faceLuma(video, px(FACE_EDGE_RIGHT).x, px(FACE_EDGE_LEFT).x, px(FOREHEAD_TOP).y, px(CHIN).y),
+      light: this.light(video, px(FACE_EDGE_RIGHT).x, px(FACE_EDGE_LEFT).x, px(FOREHEAD_TOP).y, px(CHIN).y),
     };
   }
 
-  /** Mean luma of the inner face (cheek edge to cheek edge, forehead to chin, shrunk 15 % so
-   *  hair and background are left out), sampled from a 32x32 copy. */
-  private faceLuma(video: HTMLVideoElement, x0: number, x1: number, y0: number, y1: number): number | null {
+  /**
+   * Light on and around the face, in luma 0-255.
+   * Face: the inner face (cheek edge to cheek edge, forehead to chin, shrunk 15 % so hair and
+   * background are left out), as a whole and as its image-left and image-right halves.
+   * Background: the frame beside and above the head, above the chin (below it is the body).
+   */
+  private light(video: HTMLVideoElement, x0: number, x1: number, y0: number, y1: number): LightSample | null {
     const ctx = this.lumaCtx;
-    if (!ctx) return null;
+    const bgCtx = this.bgCtx;
+    if (!ctx || !bgCtx) return null;
+    const W = video.videoWidth;
+    const H = video.videoHeight;
     const left = Math.min(x0, x1);
     const w = Math.abs(x1 - x0);
     const h = y1 - y0;
     const sx = Math.max(0, left + w * 0.15);
     const sy = Math.max(0, y0 + h * 0.15);
-    const sw = Math.min(video.videoWidth - sx, w * 0.7);
-    const sh = Math.min(video.videoHeight - sy, h * 0.7);
+    const sw = Math.min(W - sx, w * 0.7);
+    const sh = Math.min(H - sy, h * 0.7);
     if (sw < 4 || sh < 4) return null;
-    ctx.drawImage(video, sx, sy, sw, sh, 0, 0, 32, 32);
-    const px = ctx.getImageData(0, 0, 32, 32).data;
-    let sum = 0;
-    for (let i = 0; i < px.length; i += 4) sum += 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
-    return sum / (px.length / 4);
+
+    // Face: mean of each half of the 32x32 copy.
+    ctx.drawImage(video, sx, sy, sw, sh, 0, 0, FACE_GRID, FACE_GRID);
+    const face = ctx.getImageData(0, 0, FACE_GRID, FACE_GRID).data;
+    let sumL = 0;
+    let sumR = 0;
+    for (let i = 0, p = 0; i < face.length; i += 4, p++) {
+      const y = luma(face, i);
+      if (p % FACE_GRID < FACE_GRID / 2) sumL += y;
+      else sumR += y;
+    }
+    const half = (FACE_GRID * FACE_GRID) / 2;
+
+    // Background: every cell of the 48x48 copy whose centre is above the chin and outside the
+    // head (the face box widened by half a face each side and raised for hair or a head
+    // covering).
+    bgCtx.drawImage(video, 0, 0, W, H, 0, 0, BG_GRID, BG_GRID);
+    const bg = bgCtx.getImageData(0, 0, BG_GRID, BG_GRID).data;
+    const headL = left - w * 0.5;
+    const headR = left + w * 1.5;
+    const headTop = y0 - h * 0.8;
+    let bgSum = 0;
+    let bgN = 0;
+    let clipped = 0;
+    for (let i = 0, p = 0; i < bg.length; i += 4, p++) {
+      const cx = ((p % BG_GRID) + 0.5) * (W / BG_GRID);
+      const cy = (Math.floor(p / BG_GRID) + 0.5) * (H / BG_GRID);
+      if (cy >= y1 || (cx >= headL && cx <= headR && cy >= headTop)) continue;
+      const y = luma(bg, i);
+      bgSum += y;
+      bgN++;
+      if (y >= LIVE.backlightClipLuma) clipped++;
+    }
+
+    return {
+      face: (sumL + sumR) / (2 * half),
+      faceLeft: sumL / half,
+      faceRight: sumR / half,
+      // No background visible (face fills the frame): report it as matching the face.
+      bg: bgN ? bgSum / bgN : (sumL + sumR) / (2 * half),
+      bgClipped: bgN ? clipped / bgN : 0,
+    };
   }
 }
+
+const FACE_GRID = 32;
+const BG_GRID = 48;
+
+function smallCanvas(size: number): CanvasRenderingContext2D | null {
+  const ctx = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
+  if (ctx) ctx.canvas.width = ctx.canvas.height = size;
+  return ctx;
+}
+
+/** Rec. 601 luma of the RGBA pixel at byte offset i (Rec. 601 weights). */
+const luma = (px: Uint8ClampedArray, i: number) => 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];

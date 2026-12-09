@@ -21,10 +21,14 @@ export const LIVE = {
   /** Where the head sits inside the crop: share of the free space ABOVE the head
    *  (server: HEAD_TOP_MARGIN_SHARE = 0.42). */
   headTopMarginShare: 0.42,
+  /** The final photo's frame may grow to at most this share of the camera frame (a head that
+   *  is bigger than that cannot be cropped without cutting the top or the chin off). */
+  cropFillMax: 0.95,
   /** Oval width / oval height (a face with hair is about 3/4 as wide as it is tall). */
   ovalWidthRatio: 0.74,
-  /** Head height / the guide's head height: accepted range. Below = "move closer",
-   *  above = "move back". 1.12 keeps the crop inside the frame (0.78 x 1.12 = 0.87). */
+  /** Selfie mode: head height / the guide's head height: accepted range. Below = "move closer",
+   *  above = "move back". 1.12 keeps the crop inside the frame (0.78 x 1.12 = 0.87).
+   *  (Helper mode has its own range below.) */
   sizeMin: 0.86,
   sizeMax: 1.12,
   /** Head centre may be this far from the oval's centre, as a share of the oval's height. */
@@ -46,10 +50,60 @@ export const LIVE = {
   /** MediaPipe eyeBlink blendshape (0-1), the more-closed eye counts. Server: blink_fail 0.60. */
   blinkMax: 0.5,
 
+  // ---- "Someone else takes it" (helper) mode -------------------------------------------------
+  // The helper stands about 1.5 m away with the BACK camera: a longer distance flattens the
+  // face the way a studio camera does (at arm's length the nose looks bigger), and the back
+  // camera is sharper. The face is then small in the frame, so the guide is sized for the
+  // distance instead of filling the frame.
+  helper: {
+    /** Camera to face distance the guide is sized for. */
+    distanceCm: 150,
+    /** Adult chin-to-top-of-head height (the guide's head height estimate is 2 x eye-to-chin). */
+    headHeightCm: 23,
+    /** Focal length in pixels / the frame's long side. A phone's main camera is about 26 mm
+     *  (35 mm equivalent): 26 / 34.6 (the 4:3 frame's long side in that format) = 0.75. */
+    focalPerLongSide: 0.75,
+    /** Accepted head size / the guide's: 0.72-1.45 = roughly 1.05 m to 2.1 m away. */
+    sizeMin: 0.72,
+    sizeMax: 1.45,
+    /** Ask the back camera for its full 4:3 sensor (12 MP). "ideal": a camera that can't do it
+     *  gives its closest size, it never fails. */
+    idealLongSide: 4096,
+    idealShortSide: 3072,
+    /** The preview (not the photo) is zoomed in so the final photo's frame fills about this
+     *  share of the screen's height, but never more than previewZoomMax x. */
+    previewCropFill: 0.7,
+    previewZoomMax: 2.5,
+  },
+
+  // ---- Resolution (both modes) ----------------------------------------------------------------
+  /** The head must have enough camera pixels that the most-enlarged output is enlarged at
+   *  most this much. Server: upscale_warn 2.0 / upscale_fail 3.0. (A 600 dpi print needs a lot:
+   *  for some documents the helper guide then asks for a little less than 1.5 m.) */
+  maxUpscale: 1.8,
+
   // ---- Light ------------------------------------------------------------------------------
-  /** Mean brightness (luma 0-255) of the face box. Server: face_luma_min 60 / max 215. */
-  faceLumaMin: 72,
-  faceLumaMax: 205,
+  /** Mean brightness (luma 0-255) of the face box. Server: face_luma_min 60 / max 215.
+   *  Stricter than before (72 / 205): a face that is only just bright enough looks flat and
+   *  noisy in print. */
+  faceLumaMin: 80,
+  faceLumaMax: 200,
+  /** Even light: darker half / brighter half of the face (left vs right, mean luma).
+   *  Server: light_ratio_warn 0.60 / fail 0.45 (ordinary room light measured 0.67-0.84).
+   *  Below evenFail: blocks the photo. Below evenWarn: a hint only, the photo is still taken. */
+  evenFail: 0.6,
+  evenWarn: 0.65,
+  /** Bright light behind the person (window, lamp): share of the background beside and above
+   *  the head that is clipped (luma >= backlightClipLuma) AND the face this much darker than
+   *  that background. Only a hint on its own (a white wall can clip too); when the face is
+   *  also too dark it becomes the reason given for "too dark". */
+  backlightClipLuma: 240,
+  backlightClipShare: 0.15,
+  backlightDiff: 70,
+  /** How many detections in a row a hint must be seen before it shows (~0.5 s) and how many
+   *  clean ones before it hides again (~1 s): light hints must not flicker. */
+  hintShowFrames: 8,
+  hintHideFrames: 15,
 
   // ---- Movement ---------------------------------------------------------------------------
   /** Average movement between detections, as a share of the head height (position + size). */

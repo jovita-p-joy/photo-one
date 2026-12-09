@@ -1,4 +1,6 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
+import {LIVE} from './config';
+import type {CaptureMode} from './liveChecks';
 
 export type CameraError = 'insecure' | 'denied' | 'no-camera' | 'in-use' | 'unknown';
 export type CameraState = {status: 'idle' | 'starting' | 'live'} | {status: 'error'; error: CameraError};
@@ -26,14 +28,35 @@ function toError(e: unknown): CameraError {
   return 'unknown';
 }
 
+/** Which way the running camera faces, as the browser reports it (laptops often say nothing). */
+export type Facing = 'user' | 'environment' | null;
+
+/** The getUserMedia video request for each mode. */
+function videoConstraints(mode: CaptureMode): MediaTrackConstraints {
+  // A phone held upright reports its camera as portrait, and asking it for a landscape shape
+  // makes Chrome crop the picture (to a square in our tests) instead of using the full sensor,
+  // so the requested shape is turned to match the screen.
+  const portrait = window.innerHeight > window.innerWidth;
+  const size = (long: number, short: number) => (portrait ? {width: {ideal: short}, height: {ideal: long}} : {width: {ideal: long}, height: {ideal: short}});
+  // "ideal" = the browser picks the closest the camera supports; it never fails on these.
+  if (mode === 'helper') {
+    // Back camera, its full 4:3 sensor (about 12 MP on most phones; less where the browser
+    // caps the video size). The photo is grabbed from this video at full size.
+    return {facingMode: {ideal: 'environment'}, ...size(LIVE.helper.idealLongSide, LIVE.helper.idealShortSide)};
+  }
+  return {facingMode: 'user', ...size(1920, 1080)};
+}
+
 /**
- * Front camera into a <video>. `start()` must be called from a tap (iPhone Safari only plays
- * camera video after a user gesture, and it is the moment the permission prompt appears).
+ * Camera into a <video>: the front camera for a selfie, the back camera when someone else takes
+ * the photo. `start()` must be called from a tap (iPhone Safari only plays camera video after a
+ * user gesture, and it is the moment the permission prompt appears).
  */
 export function useCamera() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const [state, setState] = useState<CameraState>({status: 'idle'});
+  const [facing, setFacing] = useState<Facing>(null);
 
   const stop = useCallback(() => {
     streamRef.current?.getTracks().forEach((t) => t.stop());
@@ -42,24 +65,20 @@ export function useCamera() {
     setState((s) => (s.status === 'error' ? s : {status: 'idle'}));
   }, []);
 
-  const start = useCallback(async () => {
+  const start = useCallback(async (mode: CaptureMode) => {
     if (!navigator.mediaDevices?.getUserMedia) {
       // Missing entirely on http:// pages other than localhost.
       setState({status: 'error', error: window.isSecureContext ? 'no-camera' : 'insecure'});
       return;
     }
+    // Free a camera that is still running first: many phones can't open the back camera while
+    // the front one is in use.
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
     setState({status: 'starting'});
     let stream: MediaStream;
     try {
-      // "ideal" = the browser picks the closest the camera supports; it never fails on these.
-      // 1920x1080, turned to match the screen: a phone held upright reports its camera as
-      // portrait, and asking it for a landscape shape makes Chrome crop the picture (to a square
-      // in our tests) instead of using the full sensor.
-      const portrait = window.innerHeight > window.innerWidth;
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: {facingMode: 'user', width: {ideal: portrait ? 1080 : 1920}, height: {ideal: portrait ? 1920 : 1080}},
-      });
+      stream = await navigator.mediaDevices.getUserMedia({audio: false, video: videoConstraints(mode)});
     } catch (e) {
       // Some devices reject the facingMode/size combination; any camera is better than none.
       if (e instanceof DOMException && e.name === 'OverconstrainedError') {
@@ -75,6 +94,8 @@ export function useCamera() {
       }
     }
     streamRef.current = stream;
+    const f = stream.getVideoTracks()[0]?.getSettings().facingMode;
+    setFacing(f === 'user' || f === 'environment' ? f : null);
     const video = videoRef.current;
     if (!video) {
       stream.getTracks().forEach((t) => t.stop());
@@ -100,5 +121,5 @@ export function useCamera() {
     };
   }, [stop]);
 
-  return {videoRef, state, start, stop};
+  return {videoRef, state, facing, start, stop};
 }

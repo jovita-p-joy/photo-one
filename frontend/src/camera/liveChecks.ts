@@ -12,6 +12,13 @@ import type {GuideRules} from './rules';
 
 export type Pt = {x: number; y: number};
 
+/** selfie: front camera, the customer reads the screen. helper: someone else holds the phone
+ *  with the back camera about 1.5 m away and reads the screen (messages are written to them). */
+export type CaptureMode = 'selfie' | 'helper';
+
+/** How the preview is shown: who reads it and whether it is mirrored (front camera). */
+export type View = {mode: CaptureMode; mirrored: boolean};
+
 /** Where the guide oval and the final photo's crop sit in the camera frame. */
 export type Guide = {
   frameW: number;
@@ -20,11 +27,39 @@ export type Guide = {
   oval: {cx: number; cy: number; rx: number; ry: number};
   /** Head height (chin to top of head) the guide asks for, in frame pixels. */
   headH: number;
+  /** Accepted head height / headH. */
+  sizeRange: [number, number];
+  /** Fewest head-height pixels that still give a sharp enough final photo. */
+  minHeadPx: number;
+  /** How much the PREVIEW is zoomed in around the frame's centre (1 = not). The captured photo
+   *  is always the whole frame. */
+  previewZoom: number;
 };
 
-export function guideFor(frameW: number, frameH: number, rules: GuideRules): Guide {
-  // The final photo (crop) as big as allowed by both the frame's height and width, centred.
-  const cropH = Math.min(LIVE.cropFillIdeal * frameH, (LIVE.cropFillMaxWidth * frameW) / rules.aspect);
+export function guideFor(frameW: number, frameH: number, rules: GuideRules, mode: CaptureMode = 'selfie'): Guide {
+  // Head pixels the most-enlarged output needs (its head at the document's mid head size).
+  const minHeadPx = (rules.outputHeightPx * rules.headPct) / 100 / LIVE.maxUpscale;
+  // The largest crop that fits the frame, by height and by width.
+  const cropMax = Math.min(LIVE.cropFillMax * frameH, (LIVE.cropFillMax * frameW) / rules.aspect);
+
+  let cropH: number;
+  let sizeRange: [number, number];
+  if (mode === 'helper') {
+    // Size the guide for a head seen from about 1.5 m: head px = focal px x head cm / distance cm.
+    const focalPx = LIVE.helper.focalPerLongSide * Math.max(frameW, frameH);
+    const atDistance = (focalPx * LIVE.helper.headHeightCm) / LIVE.helper.distanceCm;
+    // ...but never smaller than the pixels the photo needs (a low-resolution camera then asks
+    // the helper to come closer), and never bigger than the frame allows.
+    const headPx = Math.max(atDistance, minHeadPx);
+    cropH = Math.min(headPx / (rules.headPct / 100), cropMax);
+    // A bigger head than cropMax allows would push the crop out of the frame.
+    sizeRange = [LIVE.helper.sizeMin, Math.max(LIVE.helper.sizeMin, Math.min(LIVE.helper.sizeMax, cropMax / cropH))];
+  } else {
+    // Selfie: unchanged, the crop fills most of the frame (sizeMax is tuned for that).
+    cropH = Math.min(LIVE.cropFillIdeal * frameH, (LIVE.cropFillMaxWidth * frameW) / rules.aspect);
+    sizeRange = [LIVE.sizeMin, LIVE.sizeMax];
+  }
+
   const cropW = cropH * rules.aspect;
   const crop = {x: (frameW - cropW) / 2, y: (frameH - cropH) / 2, w: cropW, h: cropH};
   // The head inside it, placed the way the server crops: head = middle of the document's range,
@@ -32,8 +67,25 @@ export function guideFor(frameW: number, frameH: number, rules: GuideRules): Gui
   const headH = (cropH * rules.headPct) / 100;
   const headTop = crop.y + (cropH - headH) * LIVE.headTopMarginShare;
   const oval = {cx: frameW / 2, cy: headTop + headH / 2, rx: (headH * LIVE.ovalWidthRatio) / 2, ry: headH / 2};
-  return {frameW, frameH, crop, oval, headH};
+
+  // Helper mode: the face is small in the frame, so zoom the preview until the crop fills
+  // about 70 % of the screen's height (and stays inside its width).
+  const previewZoom =
+    mode === 'helper' ? Math.max(1, Math.min(LIVE.helper.previewZoomMax, (LIVE.helper.previewCropFill * frameH) / cropH, (0.9 * frameW) / cropW)) : 1;
+  return {frameW, frameH, crop, oval, headH, sizeRange, minHeadPx, previewZoom};
 }
+
+/** Light around and on the face, sampled from the same frame. */
+export type LightSample = {
+  /** Mean luma (0-255) of the inner face. */
+  face: number;
+  /** Mean luma of the image-left and image-right halves of the inner face. */
+  faceLeft: number;
+  faceRight: number;
+  /** Background beside and above the head: mean luma and share of clipped (near-white) pixels. */
+  bg: number;
+  bgClipped: number;
+};
 
 /** What the face tracker measured in one video frame. */
 export type FaceSample = {
@@ -49,11 +101,22 @@ export type FaceSample = {
   pitch: number;
   /** eyeBlink blendshape of the more-closed eye, 0-1. */
   blink: number;
-  /** Mean luma (0-255) of the face box; null if it could not be sampled. */
-  luma: number | null;
+  /** Light measurements; null if they could not be sampled. */
+  light: LightSample | null;
 };
 
-export type CheckId = 'face_count' | 'face_size' | 'centred' | 'roll' | 'yaw_pitch' | 'eyes_open' | 'brightness' | 'still';
+export type CheckId =
+  | 'face_count'
+  | 'face_size'
+  | 'resolution'
+  | 'centred'
+  | 'roll'
+  | 'yaw_pitch'
+  | 'eyes_open'
+  | 'brightness'
+  | 'even_light'
+  | 'backlight'
+  | 'still';
 
 export type Check = {
   id: CheckId;
@@ -61,7 +124,64 @@ export type Check = {
   value: number | null;
   threshold: number | [number, number] | null;
   message_for_user: string;
+  /** 'warn' = shown as a hint, but the photo is still taken (like the server's warnings).
+   *  Missing = 'fail': the photo waits until it passes. */
+  level?: 'fail' | 'warn';
 };
+
+/**
+ * Every instruction, per mode. Selfie: spoken to the person in the photo. Helper: spoken to the
+ * person holding the phone, who can move the phone or ask the other person to move.
+ */
+const MSG = {
+  selfie: {
+    noFace: 'Move your face into the oval',
+    manyFaces: 'Only one person in the picture, please',
+    closer: 'Move a little closer',
+    back: 'Move back a little',
+    sharper: 'Move a little closer — your face is too small for a sharp photo',
+    left: 'Centre your face — move left a little',
+    right: 'Centre your face — move right a little',
+    up: 'Centre your face — move up a little',
+    down: 'Centre your face — move down a little',
+    roll: 'Keep your head straight',
+    chinDown: 'Lower your chin a little',
+    chinUp: 'Raise your chin a little',
+    look: 'Look straight at the camera',
+    eyes: 'Open your eyes',
+    dark: 'More light — face a window',
+    bright: 'Too bright — move out of direct sunlight',
+    backlit: 'Bright light behind you — turn around to face the window',
+    backlitHint: 'Window or lamp behind you? Turn to face it instead',
+    uneven: 'One side of your face is in shadow — face the window straight on',
+    unevenHint: 'Light is a little uneven — face the window straight on',
+    still: 'Hold still',
+  },
+  helper: {
+    noFace: "Point the camera at the person's face",
+    manyFaces: 'Only one person in the picture, please',
+    closer: 'Step a little closer',
+    back: 'Step back a little — about 1.5 m away',
+    sharper: 'Step a little closer — the face is too small for a sharp photo',
+    left: 'Move the phone a little to the left',
+    right: 'Move the phone a little to the right',
+    up: 'Raise the phone a little',
+    down: 'Lower the phone a little',
+    roll: 'Hold the phone level — head straight',
+    // Chin up/down also happens when the phone is above or below their eyes.
+    chinDown: 'Chin down a little — phone at eye level',
+    chinUp: 'Chin up a little — phone at eye level',
+    look: 'Ask them to look straight at the camera',
+    eyes: 'Eyes open, please',
+    dark: 'More light — turn them to face a window',
+    bright: 'Too bright — move out of direct sunlight',
+    backlit: 'Bright light behind them — turn them to face the window',
+    backlitHint: 'Window or lamp behind them? Turn them to face it instead',
+    uneven: 'One side of the face is in shadow — turn them to face the window',
+    unevenHint: 'Light is a little uneven — turn them to face the window',
+    still: 'Hold the phone steady',
+  },
+} as const;
 
 const mid = (a: Pt, b: Pt): Pt => ({x: (a.x + b.x) / 2, y: (a.y + b.y) / 2});
 const dist = (a: Pt, b: Pt) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -92,59 +212,70 @@ export function movement(history: FaceSample[]): number {
   return total / (recent.length - 1);
 }
 
+/** Darker half / brighter half of the face: 1 = even light. */
+export function evenRatio(l: LightSample): number {
+  const hi = Math.max(l.faceLeft, l.faceRight);
+  return hi > 0 ? Math.min(l.faceLeft, l.faceRight) / hi : 1;
+}
+
+/** A bright light behind the person: much of the background is clipped and the face is a lot
+ *  darker than it. (A clipped white wall alone can look the same, so this is only a hint unless
+ *  the face is also too dark.) */
+export function isBacklit(l: LightSample): boolean {
+  return l.bgClipped >= LIVE.backlightClipShare && l.bg - l.face >= LIVE.backlightDiff;
+}
+
 /**
  * Run the checks in priority order. `history` = previous samples with a face (oldest first),
  * including `s` as the last one. Stops at "no face / several faces" (nothing else can be measured).
  */
-export function runChecks(s: FaceSample, history: FaceSample[], guide: Guide, rules: GuideRules): Check[] {
+export function runChecks(s: FaceSample, history: FaceSample[], guide: Guide, rules: GuideRules, view: View = {mode: 'selfie', mirrored: true}): Check[] {
+  const msg = MSG[view.mode];
   if (s.faces !== 1) {
-    return [
-      {
-        id: 'face_count',
-        passed: false,
-        value: s.faces,
-        threshold: 1,
-        message_for_user: s.faces === 0 ? 'Move your face into the oval' : 'Only one person in the picture, please',
-      },
-    ];
+    return [{id: 'face_count', passed: false, value: s.faces, threshold: 1, message_for_user: s.faces === 0 ? msg.noFace : msg.manyFaces}];
   }
   const checks: Check[] = [{id: 'face_count', passed: true, value: 1, threshold: 1, message_for_user: ''}];
 
   // 1. Size: head height compared with the guide's head height.
   const h = headHeight(s);
   const size = h / guide.headH;
+  const [sizeMin, sizeMax] = guide.sizeRange;
   checks.push({
     id: 'face_size',
-    passed: size >= LIVE.sizeMin && size <= LIVE.sizeMax,
+    passed: size >= sizeMin && size <= sizeMax,
     value: round(size),
-    threshold: [LIVE.sizeMin, LIVE.sizeMax],
-    message_for_user: size < LIVE.sizeMin ? 'Move a little closer' : 'Move back a little',
+    threshold: [round(sizeMin), round(sizeMax)],
+    message_for_user: size < sizeMin ? msg.closer : msg.back,
   });
 
+  // 1b. Enough pixels on the head for the final photo (matters when the camera gives a small
+  // frame, or the helper stands far away).
+  checks.push({id: 'resolution', passed: h >= guide.minHeadPx, value: Math.round(h), threshold: Math.round(guide.minHeadPx), message_for_user: msg.sharper});
+
   // 2. Centre: the middle of the head (between the estimated top and the chin) vs the oval's
-  // centre. The preview is a MIRROR, so "left" in the message is the customer's left on screen:
-  // a face right of centre in the camera frame shows LEFT of centre in the mirrored preview.
+  // centre. dx, dy are in the camera frame; on a mirrored preview (front camera) left and right
+  // are swapped on screen.
   const eyes = mid(s.rightEye, s.leftEye);
   const headCentre = {x: eyes.x, y: s.chin.y - h / 2};
   const dx = (headCentre.x - guide.oval.cx) / guide.headH;
   const dy = (headCentre.y - guide.oval.cy) / guide.headH;
   const off = Math.max(Math.abs(dx), Math.abs(dy));
+  const onScreenRight = view.mirrored ? dx < 0 : dx > 0; // face shown right of the oval
   let where: string;
-  if (Math.abs(dx) >= Math.abs(dy)) where = dx > 0 ? 'move right a little' : 'move left a little';
-  else where = dy > 0 ? 'move up a little' : 'move down a little';
-  checks.push({
-    id: 'centred',
-    passed: off <= LIVE.centreTol,
-    value: round(off),
-    threshold: LIVE.centreTol,
-    message_for_user: `Centre your face — ${where}`,
-  });
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    // Selfie: the person moves themselves back into the oval (face shown right -> "move left").
+    // Helper: the phone follows the face (face shown right -> move the phone right).
+    if (view.mode === 'helper') where = onScreenRight ? msg.right : msg.left;
+    else where = onScreenRight ? msg.left : msg.right;
+  } else if (view.mode === 'helper') where = dy > 0 ? msg.down : msg.up; // face low -> aim lower
+  else where = dy > 0 ? msg.up : msg.down;
+  checks.push({id: 'centred', passed: off <= LIVE.centreTol, value: round(off), threshold: LIVE.centreTol, message_for_user: where});
 
-  // 3. Roll (head tilted to one side), from the eye line.
+  // 3. Roll (head tilted to one side, or the phone held crooked), from the eye line.
   const relax = rules.poseRelaxed ? LIVE.childPoseRelax : 1;
   const rollMax = (rules.editsAllowed ? LIVE.rollMaxDeg : LIVE.rollMaxNoEditDeg) * relax;
   const roll = rollFromEyes(s.rightEye, s.leftEye);
-  checks.push({id: 'roll', passed: Math.abs(roll) <= rollMax, value: round(roll, 1), threshold: round(rollMax, 1), message_for_user: 'Keep your head straight'});
+  checks.push({id: 'roll', passed: Math.abs(roll) <= rollMax, value: round(roll, 1), threshold: round(rollMax, 1), message_for_user: msg.roll});
 
   // 4. Yaw / pitch (turned sideways, chin up or down).
   const yawMax = LIVE.yawMaxDeg * relax;
@@ -156,33 +287,65 @@ export function runChecks(s: FaceSample, history: FaceSample[], guide: Guide, ru
     passed: yawOver <= 1 && pitchOver <= 1,
     value: round(Math.max(yawOver, pitchOver)),
     threshold: 1,
-    message_for_user: pitchOver > yawOver ? (s.pitch > 0 ? 'Lower your chin a little' : 'Raise your chin a little') : 'Look straight at the camera',
+    message_for_user: pitchOver > yawOver ? (s.pitch > 0 ? msg.chinDown : msg.chinUp) : msg.look,
   });
 
   // 5. Eyes open (not required for babies on most documents).
   if (rules.eyesOpenRequired) {
-    checks.push({id: 'eyes_open', passed: s.blink < LIVE.blinkMax, value: round(s.blink), threshold: LIVE.blinkMax, message_for_user: 'Open your eyes'});
+    checks.push({id: 'eyes_open', passed: s.blink < LIVE.blinkMax, value: round(s.blink), threshold: LIVE.blinkMax, message_for_user: msg.eyes});
   }
 
-  // 6. Light on the face.
-  if (s.luma != null) {
+  // 6. Light.
+  const l = s.light;
+  if (l) {
+    const backlit = isBacklit(l);
+    // 6a. Brightness of the face. Too dark with a bright background behind = backlight: say so,
+    // it is the cause and "more light" would not fix it.
     checks.push({
       id: 'brightness',
-      passed: s.luma >= LIVE.faceLumaMin && s.luma <= LIVE.faceLumaMax,
-      value: Math.round(s.luma),
+      passed: l.face >= LIVE.faceLumaMin && l.face <= LIVE.faceLumaMax,
+      value: Math.round(l.face),
       threshold: [LIVE.faceLumaMin, LIVE.faceLumaMax],
-      message_for_user: s.luma < LIVE.faceLumaMin ? 'More light — face a window or a lamp' : 'Too bright — move out of direct light',
+      message_for_user: l.face < LIVE.faceLumaMin ? (backlit ? msg.backlit : msg.dark) : msg.bright,
+    });
+    // 6b. Even light: one side of the face in shadow (light from the side). Blocks below
+    // evenFail, a hint below evenWarn.
+    const ratio = evenRatio(l);
+    checks.push({
+      id: 'even_light',
+      passed: ratio >= LIVE.evenWarn,
+      value: round(ratio),
+      threshold: [LIVE.evenFail, LIVE.evenWarn],
+      message_for_user: ratio < LIVE.evenFail ? msg.uneven : msg.unevenHint,
+      level: ratio < LIVE.evenFail ? 'fail' : 'warn',
+    });
+    // 6c. Bright light behind the person (hint only, see isBacklit).
+    checks.push({
+      id: 'backlight',
+      passed: !backlit,
+      value: round(l.bgClipped),
+      threshold: LIVE.backlightClipShare,
+      message_for_user: msg.backlitHint,
+      level: 'warn',
     });
   }
 
   // 7. Holding still.
   const move = movement(history);
-  checks.push({id: 'still', passed: move <= LIVE.movementMax, value: round(move, 3), threshold: LIVE.movementMax, message_for_user: 'Hold still'});
+  checks.push({id: 'still', passed: move <= LIVE.movementMax, value: round(move, 3), threshold: LIVE.movementMax, message_for_user: msg.still});
 
   return checks;
 }
 
-/** The single instruction to show: the first failing check, or null when all pass. */
+/** The single instruction to show: the first failing check that blocks, or null when none. */
 export function firstProblem(checks: Check[]): Check | null {
-  return checks.find((c) => !c.passed) ?? null;
+  return checks.find((c) => !c.passed && c.level !== 'warn') ?? null;
 }
+
+/** The first failing warning-level check: shown as a hint, the photo is still taken. */
+export function firstHint(checks: Check[]): Check | null {
+  return checks.find((c) => !c.passed && c.level === 'warn') ?? null;
+}
+
+/** The instruction shown before the first detection. */
+export const idleMessage = (mode: CaptureMode) => MSG[mode].noFace;
