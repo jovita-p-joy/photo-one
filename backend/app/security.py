@@ -41,12 +41,13 @@ class SessionClaims:
     user_id: uuid.UUID
     role: str
     guest: bool
+    token_version: int = 0        # must equal users.token_version (logout adds 1: revoked)
 
 
-def create_token(user_id: uuid.UUID, role: str, guest: bool) -> str:
+def create_token(user_id: uuid.UUID, role: str, guest: bool, token_version: int = 0) -> str:
     s = get_settings()
     now = datetime.now(timezone.utc)
-    payload = {"sub": str(user_id), "role": role, "guest": guest,
+    payload = {"sub": str(user_id), "role": role, "guest": guest, "tv": int(token_version),
                "iat": now, "exp": now + timedelta(days=s.session_days)}
     return jwt.encode(payload, s.jwt_secret, algorithm="HS256")
 
@@ -59,7 +60,9 @@ def decode_token(token: str) -> SessionClaims | None:
                        options={"require": ["sub", "exp"]})
         if "purpose" in p:  # an email-verification token is not a session
             return None
-        return SessionClaims(uuid.UUID(p["sub"]), p.get("role", "customer"), bool(p.get("guest")))
+        # Tokens made before token_version existed have no "tv": version 0, like the column.
+        return SessionClaims(uuid.UUID(p["sub"]), p.get("role", "customer"), bool(p.get("guest")),
+                             int(p.get("tv", 0)))
     except (jwt.PyJWTError, ValueError, KeyError):
         return None
 
@@ -86,10 +89,11 @@ def decode_email_token(token: str) -> tuple[uuid.UUID, str] | None:
         return None
 
 
-def set_session_cookie(response: Response, user_id: uuid.UUID, role: str, guest: bool) -> None:
+def set_session_cookie(response: Response, user_id: uuid.UUID, role: str, guest: bool,
+                       token_version: int = 0) -> None:
     s = get_settings()
     response.set_cookie(
-        s.session_cookie_name, create_token(user_id, role, guest),
+        s.session_cookie_name, create_token(user_id, role, guest, token_version),
         max_age=s.session_days * 86400,
         httponly=True,          # page JavaScript cannot read it (limits XSS damage)
         secure=s.cookie_secure,  # only sent over HTTPS (browsers treat localhost as secure)

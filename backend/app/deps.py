@@ -19,7 +19,11 @@ def optional_user(request: Request, session: Session = Depends(get_session)) -> 
     if claims is None:
         return None
     # Role comes from the DB, not the token: a demoted admin loses access at once.
-    return session.get(User, claims.user_id)
+    user = session.get(User, claims.user_id)
+    # A token from before the user's last logout is revoked (see User.token_version).
+    if user is None or claims.token_version != (user.token_version or 0):
+        return None
+    return user
 
 
 def current_user(user: User | None = Depends(optional_user)) -> User:

@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import get_session
-from app.deps import current_user, registered_user
+from app.deps import current_user, optional_user, registered_user
 from app.models import Order, User
 from app.ratelimit import client_ip, limiter
 from app.security import (clear_session_cookie, create_email_token, decode_email_token, hash_password,
@@ -114,7 +114,7 @@ def register(body: RegisterIn, request: Request, response: Response,
     except IntegrityError:  # two registrations with the same email at the same moment
         session.rollback()
         raise HTTPException(409, "An account with this email already exists. Please log in.")
-    set_session_cookie(response, user.id, user.role, guest=False)
+    set_session_cookie(response, user.id, user.role, guest=False, token_version=user.token_version or 0)
     return UserOut.of(user)
 
 
@@ -126,12 +126,19 @@ def login(body: LoginIn, request: Request, response: Response,
     # verify_password runs even when the user is missing (same timing); one message for both.
     if not verify_password(user.password_hash if user else None, body.password) or user is None:
         raise HTTPException(401, "Wrong email or password.")
-    set_session_cookie(response, user.id, user.role, guest=False)
+    set_session_cookie(response, user.id, user.role, guest=False, token_version=user.token_version or 0)
     return UserOut.of(user)
 
 
 @router.post("/logout", status_code=204)
-def logout() -> Response:
+def logout(session: Session = Depends(get_session), user: User | None = Depends(optional_user)) -> Response:
+    """Ends the session: clears the cookie AND revokes the token, so a copy of it (another
+    device, a stolen cookie) stops working too. That signs this user out everywhere: a JWT
+    session has no per-device record to revoke one at a time."""
+    if user is not None:
+        # One UPDATE (token_version + 1 in the database), so two logouts at once both count.
+        session.execute(update(User).where(User.id == user.id).values(token_version=User.token_version + 1))
+        session.commit()
     response = Response(status_code=204)
     clear_session_cookie(response)
     return response

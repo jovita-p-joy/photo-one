@@ -146,7 +146,7 @@ def create_order(body: OrderIn, response: Response, session: Session = Depends(g
     session.commit()
     if new_guest:
         # The guest's session: lets them upload, poll and pay for this order from this browser.
-        set_session_cookie(response, user.id, user.role, guest=True)
+        set_session_cookie(response, user.id, user.role, guest=True, token_version=user.token_version or 0)
     return order_out(session, order)
 
 

@@ -42,6 +42,40 @@ def test_login_logout(make_client):
     assert c.get("/api/auth/me").status_code == 401
 
 
+def test_logout_revokes_the_token_on_every_device(make_client):
+    register(make_client(), "rev@example.com", "the password 1")
+    phone, laptop = make_client(), make_client()
+    for c in (phone, laptop):
+        assert c.post("/api/auth/login", json={"email": "rev@example.com", "password": "the password 1"}).status_code == 200
+    stolen = phone.cookies.get("session")               # a copy of the phone's cookie
+    assert phone.post("/api/auth/logout").status_code == 204
+    thief = make_client()
+    thief.cookies.set("session", stolen)
+    assert thief.get("/api/auth/me").status_code == 401, "the logged-out token is refused"
+    assert laptop.get("/api/auth/me").status_code == 401, "logout signs out everywhere"
+    # Logging in again works, with a fresh token.
+    assert laptop.post("/api/auth/login", json={"email": "rev@example.com", "password": "the password 1"}).status_code == 200
+    assert laptop.get("/api/auth/me").status_code == 200
+
+
+def test_logout_without_a_session_is_fine(make_client):
+    assert make_client().post("/api/auth/logout").status_code == 204
+
+
+def test_token_without_version_counts_as_version_zero(client):
+    """Tokens issued before token_version existed keep working until the user logs out."""
+    import jwt as pyjwt
+
+    from app.config import get_settings
+    register(client, "old@example.com")
+    claims = pyjwt.decode(client.cookies.get("session"), options={"verify_signature": False})
+    claims.pop("tv")
+    old = pyjwt.encode(claims, get_settings().jwt_secret, algorithm="HS256")
+    client.cookies.clear()
+    client.cookies.set("session", old)
+    assert client.get("/api/auth/me").status_code == 200
+
+
 def test_tampered_cookie_is_ignored(client):
     register(client, "t@example.com")
     token = client.cookies.get("session")

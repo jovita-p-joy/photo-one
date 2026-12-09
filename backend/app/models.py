@@ -61,6 +61,9 @@ class User(Base):
     role: Mapped[str] = mapped_column(user_role, nullable=False, server_default="customer", default="customer")
     is_guest: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"), default=False)
     email_verified_at: Mapped[datetime | None] = mapped_column(TZ)
+    # Every session token carries the version it was made with; logout adds 1, so every token
+    # made before (on any device) stops working at once (see app/deps.py optional_user).
+    token_version: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"), default=0)
     created_at: Mapped[datetime] = mapped_column(TZ, nullable=False, server_default=NOW)
     updated_at: Mapped[datetime] = mapped_column(TZ, nullable=False, server_default=NOW)
 
