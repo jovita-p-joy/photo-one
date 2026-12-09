@@ -142,6 +142,32 @@ def test_upload_rate_limit(client, monkeypatch):
     assert r.status_code == 429 and "Retry-After" in r.headers
 
 
+def test_upload_rate_limit_is_higher_in_development(client, monkeypatch):
+    s = get_settings()
+    monkeypatch.setattr(s, "upload_rate_per_user", 2)
+    monkeypatch.setattr(s, "environment", "development")
+    monkeypatch.setattr(s, "dev_upload_rate", 4)
+    order = create_order(client)
+    for _ in range(4):                     # over the production limit of 2, within the dev one
+        assert upload(client, order["id"], jpeg_bytes()).status_code == 202
+        with SessionLocal() as db:
+            db.get(Order, order["id"]).status = "reupload_requested"
+            db.commit()
+    assert upload(client, order["id"], jpeg_bytes()).status_code == 429
+
+
+def test_upload_rates_follow_the_environment(monkeypatch):
+    s = get_settings()
+    monkeypatch.setattr(s, "upload_rate_per_ip", 10)
+    monkeypatch.setattr(s, "upload_rate_per_user", 10)
+    monkeypatch.setattr(s, "dev_upload_rate", 200)
+    for env, want in (("production", (10, 10)), ("test", (10, 10)), ("development", (200, 200))):
+        monkeypatch.setattr(s, "environment", env)
+        assert s.upload_rates() == want
+    monkeypatch.setattr(s, "dev_upload_rate", 0)     # 0 = production limits in development too
+    assert s.upload_rates() == (10, 10)
+
+
 def test_no_upload_while_processing(client):
     order = create_order(client)
     assert upload(client, order["id"], jpeg_bytes()).status_code == 202

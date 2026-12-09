@@ -54,6 +54,10 @@ class Settings(BaseSettings):
     upload_rate_window_s: int = 600
     auth_rate_per_ip: int = 20
     auth_rate_window_s: int = 600
+    # Development only (ENVIRONMENT=development): uploads allowed per window, per IP and per
+    # user. Trying photos again and again on a laptop (or the e2e tests) hits the production
+    # limit above within minutes. 0 = the production limits in development too.
+    dev_upload_rate: int = 200
 
     # ---- Jobs / worker ----
     job_max_attempts: int = 3
@@ -65,7 +69,8 @@ class Settings(BaseSettings):
     worker_poll_s: float = 1.0
     # Final files (after payment / admin approval) are re-made with this background model
     # by a render_final job; empty = no final render, the files made with the preview model
-    # (engine BG_MODEL) are released at once. Default: engine/config.py FINAL_BG_MODEL.
+    # (engine BG_MODEL) are released at once. Default: engine/config.py FINAL_BG_MODEL ("":
+    # isnet files released at once; set birefnet-portrait-int8 on a server with more RAM).
     final_bg_model: str = engine_config.FINAL_BG_MODEL
     # The final render is slow (8-bit BiRefNet ~1.5-2 min on a laptop CPU, plus ~40 s to load):
     # its own timeout, so the photo-check timeout above stays short. On timeout or any error
@@ -106,6 +111,18 @@ class Settings(BaseSettings):
     @property
     def upload_max_bytes(self) -> int:
         return int(self.upload_max_mb * 1024 * 1024)
+
+    @property
+    def is_development(self) -> bool:
+        return self.environment == "development"
+
+    def upload_rates(self) -> tuple[int, int]:
+        """(per IP, per user) uploads per upload_rate_window_s: the production limits, raised
+        to dev_upload_rate in development."""
+        if self.is_development and self.dev_upload_rate:
+            return (max(self.upload_rate_per_ip, self.dev_upload_rate),
+                    max(self.upload_rate_per_user, self.dev_upload_rate))
+        return self.upload_rate_per_ip, self.upload_rate_per_user
 
 
 @lru_cache

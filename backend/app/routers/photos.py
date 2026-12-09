@@ -56,8 +56,9 @@ async def upload_photo(request: Request, order_id: uuid.UUID = Form(...), file: 
                        session: Session = Depends(get_session),
                        user: User = Depends(current_user)) -> UploadOut:
     s = get_settings()
-    limiter.check(f"upload:ip:{client_ip(request)}", s.upload_rate_per_ip, s.upload_rate_window_s)
-    limiter.check(f"upload:user:{user.id}", s.upload_rate_per_user, s.upload_rate_window_s)
+    per_ip, per_user = s.upload_rates()
+    limiter.check(f"upload:ip:{client_ip(request)}", per_ip, s.upload_rate_window_s)
+    limiter.check(f"upload:user:{user.id}", per_user, s.upload_rate_window_s)
 
     order = load_order_for(session, user, order_id)
     if order.status not in UPLOADABLE:

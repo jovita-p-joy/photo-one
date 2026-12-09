@@ -25,6 +25,9 @@ os.environ["DATABASE_URL"] = TEST_URL
 # No final render by default (orders are released at payment, as before part 15); the
 # render_final tests switch it on with the final_render fixture.
 os.environ["FINAL_BG_MODEL"] = ""
+# Tests run with the production limits (backend\.env usually says development, which raises
+# the upload rate limit); tests of development behaviour switch it on themselves.
+os.environ["ENVIRONMENT"] = "test"
 get_settings.cache_clear()
 
 
