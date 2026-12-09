@@ -63,7 +63,10 @@ BG_MODELS = {
 # Model used for the FINAL (paid) files, made after payment by the worker's render_final job.
 # Previews and checks keep BG_MODEL (fast). If this model fails (error, out of memory, timeout)
 # the final files fall back to the BG_MODEL ones. The API setting FINAL_BG_MODEL overrides it.
-FINAL_BG_MODEL = "birefnet-portrait-int8"
+# Default "" = no re-render: the BG_MODEL (isnet) files are the final files, released at
+# payment. That suits an 8 GB laptop. On a server with more RAM set
+# FINAL_BG_MODEL=birefnet-portrait-int8 (cleaner edges, ~1-2 min per photo on a CPU).
+FINAL_BG_MODEL = ""
 
 # ONNX Runtime keeps a memory pool ("arena") of every buffer it ever needed; BiRefNet's peak
 # is several GB, so on an 8 GB machine the pool itself runs out. These models run with the
@@ -124,6 +127,48 @@ HALO_COLOUR_SIGMA_PX = 16.0
 # top, part 15 diagnosis). PROVISIONAL: tune with scripts/edge_debug.py.
 HALO_MIN_CONTRAST = 0.15
 HALO_FULL_CONTRAST = 0.30
+# Hair zone only: the same colour projection may also RAISE alpha, where the nearby hair and
+# nearby wall colours differ by at least HAIR_FILL_MIN_CONTRAST (fully from
+# HAIR_FILL_FULL_CONTRAST; RGB distance, 0-1 scale). Dark hair on a dark wall of another hue
+# (black hair, navy wall: the same brightness) is invisible to the brightness-only guided
+# filter, which left it at alpha ~0.3: a light patch on white at the parting (dark_blue).
+# Colour tells them apart. PROVISIONAL.
+# The hair colour for it is the mean of a thin ring of solid pixels just inside the outline
+# (from EDGE_BAND_PX to HAIR_FILL_RING_PX deep), over a HAIR_FILL_SIGMA_PX window: the halo
+# step's wider person colour takes in skin at the parting and highlights, and is much lighter
+# than the hair at the edge (dark_blue: 87,74,66 vs the edge hair's 36,33,28).
+HAIR_FILL_MIN_CONTRAST = 0.08
+HAIR_FILL_FULL_CONTRAST = 0.14
+HAIR_FILL_RING_PX = 14
+HAIR_FILL_SIGMA_PX = 8.0
+# The projection only means something for colours near the wall-to-hair line: a pixel further
+# than this from it (RGB distance, 0-1) is a third colour (the skin of a parting) and is left
+# alone. Without it, light parting skin "projected" below 0 and was cut out as wall.
+HAIR_FILL_MAX_OFF_LINE = 0.08
+# Hair zone: see-through pixels inside the hair outline (gaps up to HAIR_HOLE_CLOSE_MODEL_PX
+# model px closed) whose colour is far from the nearby wall are the person (the light skin of
+# a parting that the model called background: a white notch on BiRefNet, dark_blue). Fully
+# person from HAIR_HOLE_WALL_DIST_FULL, not at all below HAIR_HOLE_WALL_DIST_MIN (RGB
+# distance, 0-1). Real see-through gaps show the wall's own colour, so they stay. PROVISIONAL.
+HAIR_HOLE_CLOSE_MODEL_PX = 8
+# Above the eye line the head is convex: dents in the outline up to this size (closing disk
+# radius, in face widths) are filled. Black hair on a navy wall is close to the wall's colour
+# at the parting, where the model cuts a dent (a white notch on white, BiRefNet on dark_blue).
+# Only pixels at least HAIR_TOP_WALL_DIST_MIN from the nearby wall colour are filled (fully
+# from _FULL; RGB distance 0-1): a pixel of the wall itself would show as a wall blotch.
+# PROVISIONAL.
+HAIR_TOP_CLOSE_FACE = 0.12
+HAIR_TOP_WALL_DIST_MIN = 0.06
+HAIR_TOP_WALL_DIST_FULL = 0.12
+HAIR_HOLE_WALL_DIST_MIN = 0.15
+HAIR_HOLE_WALL_DIST_FULL = 0.25
+# Hair zone: mask pixels the model was unsure of (raw alpha below HAIR_UNSURE_MAX_ALPHA) more
+# than HAIR_UNSURE_MAX_DIST_FACE face widths from every pixel it was sure of are dropped: a flap
+# of wall or a curtain edge half-kept beside the head (isnet on the real upload: raw alpha at
+# most ~0.89, ~40 px from the head). The hair's own soft edge is a few px from the sure hair.
+# PROVISIONAL.
+HAIR_UNSURE_MAX_ALPHA = 0.9
+HAIR_UNSURE_MAX_DIST_FACE = 0.05
 # Edge zones (background.zones), in eye-to-chin distances: the shoulder treatment starts
 # SHOULDER_BELOW_CHIN below the chin and is fully on SHOULDER_RAMP further down.
 SHOULDER_BELOW_CHIN = 0.3
@@ -207,22 +252,30 @@ FINISH_SKIN_MAX_DAB = 3.0
 # (YCrCb Cr/Cb); brightness detail is not touched. Sigma in source px; colour sigma 0-1 scale.
 FINISH_CHROMA_SIGMA_PX = 2.0
 FINISH_CHROMA_SIGMA_COLOR = 0.04
-# Edge softness: the cut-out edge is softened to match the photo's own sharpness, measured on
-# the face. Blur sigmas are estimated with the re-blur gradient ratio (sigma = r / sqrt(R^2-1)
-# for a Gaussian edge re-blurred by r) on the edge ridges (local gradient maxima) whose
-# strength is in the top (100 - FINISH_EDGE_PERCENTILE) % of the ridges.
-# Extra blur = sqrt(photo^2 - alpha^2), at most FINISH_EDGE_MAX_SIGMA_FACE face widths, and
-# only inside background.colour_band (where edge colours were estimated: no old wall leaks in).
+# Edge softness: the cut-out edge is softened to match how soft the PHOTO is across the same
+# outline (where person and old wall differ in brightness by at least FINISH_EDGE_MIN_CONTRAST,
+# 0-1: elsewhere the photo shows no edge to measure). Blur sigmas come from the re-blur
+# gradient ratio (sigma = r / sqrt(R^2-1) for a Gaussian edge re-blurred by r) on edge ridges
+# (local gradient maxima); the median over the outline is used (FINISH_EDGE_PERCENTILE is for
+# edge_sigma's general use: the top (100 - p) % of ridges). Needs FINISH_EDGE_MIN_POINTS
+# outline points. Extra blur = sqrt(photo^2 - alpha^2), at most FINISH_EDGE_MAX_SIGMA_FACE face
+# widths, and only inside background.colour_band (edge colours estimated: no old wall leaks in).
 FINISH_EDGE_REBLUR_SIGMA = 2.0
 FINISH_EDGE_PERCENTILE = 98.0
+FINISH_EDGE_MIN_CONTRAST = 0.12
+FINISH_EDGE_MIN_POINTS = 50
 FINISH_EDGE_MAX_SIGMA_FACE = 0.004
 # alpha below this after softening becomes exactly 0, so the background stays exactly target.
 FINISH_ALPHA_FLOOR = 0.002
-# Grain: the edge colours were estimated at reduced resolution (smooth) and the new background
-# is flat, so the edge band lacks the photo's grain. The photo's noise is measured on flat
-# face skin (high-pass, robust MAD); the band gets the missing part, sqrt(photo^2 - band^2),
-# as brightness-only noise. Never added to the background. Fixed seed: same photo, same file.
-FINISH_GRAIN_HP_SIGMA = 1.0
+# Grain: the edge colours were REPLACED by a smooth estimate (estimate_foreground, at reduced
+# resolution) and the new background is flat, so the edge band has none of the photo's grain.
+# The photo's noise is measured on flat face skin (high-pass with FINISH_GRAIN_HP_SIGMA px, so
+# the blotchy 2-3 px noise of webcam JPEGs counts too; robust MAD) and added in full to the
+# band, as brightness-only noise with the same grain size (white noise blurred by
+# FINISH_GRAIN_CORR_PX, rescaled). Never added to the background. Fixed seed: same photo,
+# same file.
+FINISH_GRAIN_HP_SIGMA = 2.0
+FINISH_GRAIN_CORR_PX = 1.0
 FINISH_GRAIN_MAX_SIGMA = 0.03        # 0-1 scale
 FINISH_GRAIN_SEED = 20261209
 # Light wrap: the new background's colour lightly blended into the person's outer edge, as if

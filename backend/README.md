@@ -61,6 +61,9 @@ notepad .env
 
 `.env` is gitignored; never commit it. Every other limit (upload size, rate limits, job
 timeout, URL expiry…) has a default in `app\config.py` and can be overridden here.
+With `ENVIRONMENT=development` uploads are limited to `DEV_UPLOAD_RATE` (default 200) per 10
+minutes instead of 10, so trying photos again and again does not lock you out; `0` = the
+production limits in development too.
 
 ## 4. Create the database and its tables
 
@@ -71,7 +74,18 @@ alembic upgrade head
 
 `create_db.py` prints `Database "photo_one" created.` the first time and `already exists.`
 after that. `alembic upgrade head` creates/updates the tables (`db\schema.sql` is the same
-schema in plain SQL).
+schema in plain SQL). Run it again after pulling new code (new migrations).
+
+Start again from an empty development database (all orders, users and local order files
+gone; it asks first):
+
+```powershell
+.\scripts\reset_dev_db.ps1                               # drop + create + migrate
+.\scripts\reset_dev_db.ps1 -AdminEmail admin@example.com # ... and create an admin
+.\scripts\reset_dev_db.ps1 -KeepFiles                    # keep storage\orders and storage\emails
+```
+
+It refuses unless `ENVIRONMENT=development` and the database is on this machine.
 
 ## 5. Run the API and the worker (two PowerShell windows)
 
@@ -88,12 +102,12 @@ python -m app.worker
 The worker does not reload on code changes: restart it after pulling new code.
 One worker per job type is possible too: `python -m app.worker --only send_email`.
 
-After payment the final files are made again with the best background model
-(`FINAL_BG_MODEL`, default 8-bit BiRefNet, ~2-3 min on a laptop CPU): a `render_final` job.
-Run a second worker for it so photo checks never wait behind it:
-`python -m app.worker --only render_final`. `FINAL_BG_MODEL=isnet-general-use` makes it take
-seconds (used by the e2e tests); `FINAL_BG_MODEL=` (empty) releases the preview-model files
-at payment. Set it the same for the API and the worker.
+By default the files made with the fast model (isnet) are the final files: released at
+payment (or admin approval). On a server with more RAM, `FINAL_BG_MODEL=birefnet-portrait-int8`
+makes them again after payment with the best background model (~1-2 min on a CPU, several GB
+of RAM): a `render_final` job. Run a second worker for it so photo checks never wait behind it:
+`python -m app.worker --only render_final`. `FINAL_BG_MODEL=isnet-general-use` runs that same
+job path in seconds (used by the e2e tests). Set it the same for the API and the worker.
 
 At start-up the worker looks for paid orders stuck on "Preparing your final photo" with no
 job left to finish them (e.g. after a crash or a full disk) and logs
@@ -135,6 +149,8 @@ python scripts\create_admin.py admin@example.com
 ```
 
 It asks for the password twice at a hidden prompt (never on the command line).
+Logging out (`POST /api/auth/logout`) signs that account out on every device: each session
+token carries `users.token_version` and logout adds 1 to it.
 
 The quickest way to review orders from PowerShell:
 

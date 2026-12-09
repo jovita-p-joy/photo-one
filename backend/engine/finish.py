@@ -8,9 +8,11 @@ At SOURCE resolution, on the person's colours (finish_source), in this order:
                 and a gentle exposure lift from the person's brightest parts; a skin-tone
                 guard caps how much the face may change.
   2. colour noise  edge-preserving blur of the colour channels only (detail stays).
-  3. grain      the edge band (colours estimated smooth) gets the photo's own grain back.
+  3. grain      the edge band (colours replaced by a smooth estimate) gets the photo's own
+                grain back, measured on flat face skin.
   4. light wrap a little of the new background colour on the person's outer edge.
-  5. edge softness  the cut-out edge is softened to match the photo's own sharpness.
+  5. edge softness  the cut-out edge is softened to match how soft the photo itself is
+                across the same outline.
 After the RESIZE to the output size (sharpen_output):
   6. light sharpening of brightness, away from the outline, then the background is set back
      to exactly the target colour (pure white stays 255,255,255).
@@ -46,12 +48,11 @@ class FinishReport:
     skin_guard_scale: float = 1.0            # 1 = tone applied in full; < 1 = cut back by the guard
     skin_dL: float = 0.0                     # face change after the guard (CIELAB)
     skin_dab: float = 0.0
-    photo_edge_sigma: float | None = None    # px, photo's sharpness on the face
-    alpha_edge_sigma: float | None = None    # px, cut-out edge's sharpness
+    photo_edge_sigma: float | None = None    # px, photo's blur across the outline (median)
+    alpha_edge_sigma: float | None = None    # px, cut-out edge's blur on the same outline
     edge_soften_sigma: float = 0.0           # px, extra blur given to the cut-out edge
     photo_grain: float = 0.0                 # 0-1, noise measured on the face
-    band_grain: float = 0.0                  # 0-1, noise already in the edge band
-    grain_added: float = 0.0
+    grain_added: float = 0.0                 # 0-1, grain given to the edge band
     timing_ms: float = 0.0
 
     def to_dict(self) -> dict:
@@ -88,31 +89,32 @@ def _disk(radius: int) -> np.ndarray:
     return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
 
 
-def edge_sigma(gray: np.ndarray, mask: np.ndarray) -> float | None:
+def _grad(img: np.ndarray) -> np.ndarray:
+    gx = cv2.Sobel(img, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(img, cv2.CV_32F, 0, 1, ksize=3)
+    return np.sqrt(gx * gx + gy * gy)
+
+
+def edge_sigma(gray: np.ndarray, mask: np.ndarray, percentile: float | None = None) -> float | None:
     """Blur (Gaussian sigma, px) of the strongest edges of `gray` (float 0-1) inside `mask`.
 
     Re-blur ratio: a step edge blurred by s has a peak gradient proportional to 1/s; blurring
     it again by r gives 1/sqrt(s^2 + r^2). So the ratio R of the two peaks gives
     s = r / sqrt(R^2 - 1), whatever the edge's contrast. Measured on the strongest
-    FINISH_EDGE_PERCENTILE of gradients (real edges, not noise); the median is returned.
-    None when there are too few edges to measure.
+    `percentile` of ridges (default FINISH_EDGE_PERCENTILE: real edges, not noise; 0 = every
+    ridge in the mask); the median is returned. None when there are too few edges to measure.
     """
     r = config.FINISH_EDGE_REBLUR_SIGMA
-
-    def grad(img: np.ndarray) -> np.ndarray:
-        gx = cv2.Sobel(img, cv2.CV_32F, 1, 0, ksize=3)
-        gy = cv2.Sobel(img, cv2.CV_32F, 0, 1, ksize=3)
-        return np.sqrt(gx * gx + gy * gy)
-
-    g1 = grad(gray)
-    g2 = grad(cv2.GaussianBlur(gray, (0, 0), r))
+    p = config.FINISH_EDGE_PERCENTILE if percentile is None else percentile
+    g1 = _grad(gray)
+    g2 = _grad(cv2.GaussianBlur(gray, (0, 0), r))
     # Only the ridge of each edge (a local maximum of the gradient): the formula holds at the
     # peak; pixels beside it would read as a wider (blurrier) edge.
     ridge = mask & (g1 >= cv2.dilate(g1, np.ones((3, 3), np.uint8))) & (g1 > 1e-4)
     vals = g1[ridge]
     if vals.size < 10:
         return None
-    sel = ridge & (g1 >= np.percentile(vals, config.FINISH_EDGE_PERCENTILE))
+    sel = ridge & (g1 >= np.percentile(vals, p))
     ratio = g1[sel] / np.maximum(g2[sel], 1e-6)
     ratio = ratio[ratio > 1.0001]
     if ratio.size < 10:
@@ -120,12 +122,30 @@ def edge_sigma(gray: np.ndarray, mask: np.ndarray) -> float | None:
     return float(np.median(r / np.sqrt(ratio ** 2 - 1.0)))
 
 
-def noise_sigma(gray: np.ndarray, mask: np.ndarray) -> float:
+def outline_sigmas(gray: np.ndarray, alpha: np.ndarray, band: np.ndarray) -> tuple[float | None, float | None]:
+    """(photo blur, alpha blur) in px, measured on the person's OUTLINE: the ridge of the
+    alpha's gradient, only where the photo shows a real edge there (brightness range across
+    a 5 px window >= FINISH_EDGE_MIN_CONTRAST). Photo blur is read on the photo's own edge
+    ridge within 2 px of the alpha's (the two need not coincide exactly). Medians over the
+    outline; None when fewer than FINISH_EDGE_MIN_POINTS points qualify."""
+    k5 = np.ones((5, 5), np.uint8)
+    contrast = cv2.dilate(gray, k5) - cv2.erode(gray, k5)
+    ga = _grad(alpha)
+    a_ridge = band & (ga >= cv2.dilate(ga, np.ones((3, 3), np.uint8))) & (ga > 0.05) \
+        & (contrast >= config.FINISH_EDGE_MIN_CONTRAST)
+    if a_ridge.sum() < config.FINISH_EDGE_MIN_POINTS:
+        return None, None
+    near = cv2.dilate(a_ridge.astype(np.uint8), _disk(2)).astype(bool)
+    return edge_sigma(gray, near, percentile=0.0), edge_sigma(alpha, a_ridge, percentile=0.0)
+
+
+def noise_sigma(gray: np.ndarray, mask: np.ndarray, hp_sigma: float | None = None) -> float:
     """Noise level (0-1) of `gray` inside `mask`: robust spread (MAD x 1.4826) of the high-pass
-    on its flattest half (lowest gradient), so features like eyes and lips do not count."""
+    (gray minus a Gaussian blur of hp_sigma px, default FINISH_GRAIN_HP_SIGMA) on its flattest
+    half (lowest gradient), so features like eyes and lips do not count."""
     if mask.sum() < 50:
         return 0.0
-    smooth = cv2.GaussianBlur(gray, (0, 0), config.FINISH_GRAIN_HP_SIGMA)
+    smooth = cv2.GaussianBlur(gray, (0, 0), config.FINISH_GRAIN_HP_SIGMA if hp_sigma is None else hp_sigma)
     hp = gray - smooth
     gx = cv2.Sobel(smooth, cv2.CV_32F, 1, 0, ksize=3)
     gy = cv2.Sobel(smooth, cv2.CV_32F, 0, 1, ksize=3)
@@ -236,18 +256,22 @@ def finish_source(image: np.ndarray, alpha: np.ndarray, foreground: np.ndarray, 
                                            config.FINISH_CHROMA_SIGMA_COLOR, config.FINISH_CHROMA_SIGMA_PX)
     fg = np.clip(cv2.cvtColor(ycc, cv2.COLOR_YCrCb2RGB), 0.0, 1.0)
 
-    # 3. grain: give the edge band the noise the rest of the person has
+    # 3. grain: the edge band's colours were replaced by a smooth estimate: give it the
+    #    photo's own grain back (measured on flat face skin), same size of grain.
     band = colour_band(a) & (a > 0)
     gray_img = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
     inner_face = cv2.erode(face_m.astype(np.uint8), _disk(max(2, int(0.03 * face_w)))).astype(bool)
     rep.photo_grain = min(noise_sigma(gray_img, inner_face), config.FINISH_GRAIN_MAX_SIGMA)
-    rep.band_grain = noise_sigma(cv2.cvtColor(fg, cv2.COLOR_RGB2GRAY), band & (a > 0.5))
-    add = float(np.sqrt(max(0.0, rep.photo_grain ** 2 - rep.band_grain ** 2)))
-    rep.grain_added = add
-    if add > 0 and band.any():
+    if rep.photo_grain > 0 and band.any():
         rng = np.random.default_rng(config.FINISH_GRAIN_SEED)
-        noise = rng.normal(0.0, add, size=int(band.sum())).astype(np.float32)
-        fg[band] = np.clip(fg[band] + noise[:, None], 0.0, 1.0)   # same on R, G, B: brightness only
+        noise = rng.normal(0.0, 1.0, size=a.shape).astype(np.float32)
+        if config.FINISH_GRAIN_CORR_PX > 0:
+            # Blurring white noise makes grain of the photo's size; then back to std 1.
+            noise = cv2.GaussianBlur(noise, (0, 0), config.FINISH_GRAIN_CORR_PX)
+            noise /= max(float(noise.std()), 1e-6)
+        n = noise[band] * rep.photo_grain
+        fg[band] = np.clip(fg[band] + n[:, None], 0.0, 1.0)   # same on R, G, B: brightness only
+        rep.grain_added = rep.photo_grain
 
     # 4. light wrap: new background colour on the outer edge of the person (not the face)
     sw = max(0.5, config.FINISH_WRAP_WIDTH_FACE * face_w)
@@ -256,8 +280,7 @@ def finish_source(image: np.ndarray, alpha: np.ndarray, foreground: np.ndarray, 
     fg = fg * (1.0 - wrap) + target * wrap
 
     # 5. edge softness: soften the cut-out edge to the photo's own sharpness, inside the band
-    rep.photo_edge_sigma = edge_sigma(gray_img, cv2.dilate(face_m.astype(np.uint8), _disk(3)).astype(bool))
-    rep.alpha_edge_sigma = edge_sigma(a, colour_band(a))
+    rep.photo_edge_sigma, rep.alpha_edge_sigma = outline_sigmas(gray_img, a, colour_band(a) & ~face_m)
     a_out = a
     if rep.photo_edge_sigma is not None and rep.alpha_edge_sigma is not None:
         extra = float(np.sqrt(max(0.0, rep.photo_edge_sigma ** 2 - rep.alpha_edge_sigma ** 2)))

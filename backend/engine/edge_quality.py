@@ -1,4 +1,4 @@
-﻿"""Edge-quality score for a background replacement: how many halo and hole pixels it has.
+"""Edge-quality score for a background replacement: how many halo and hole pixels it has.
 
 A metric, not a check: it never changes a verdict. Used by the accuracy report, the quality
 gallery and the edge debug script to compare runs.

@@ -230,7 +230,7 @@ def main() -> int:
         time_model(args.time, args.runs, paths)
         return 0
     scores_file = OUT / args.tag / "scores.json"
-    scores = json.loads(scores_file.read_text()) if scores_file.exists() else {}
+    scores = json.loads(scores_file.read_text(encoding="utf-8")) if scores_file.exists() else {}
     scores_file.parent.mkdir(parents=True, exist_ok=True)
     for model in args.models:
         for p in paths:
@@ -239,7 +239,7 @@ def main() -> int:
             print(f"{p.stem:24} {model:18} {r}", flush=True)
             # Saved after every photo: a BiRefNet run takes minutes per photo, and a crash
             # (e.g. out of memory) must not lose the scores of the photos already done.
-            scores_file.write_text(json.dumps(scores, indent=1))
+            scores_file.write_text(json.dumps(scores, indent=1), encoding="utf-8")
         release_bg_session(model)
     return 0
 

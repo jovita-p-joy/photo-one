@@ -180,3 +180,39 @@ def test_finish_only_for_documents_that_allow_edits():
     assert on == {slug for slug, d in docs.items() if d.edits_allowed and d.background.target}
     assert not any(s.startswith(("ca-", "gb-", "us-")) for s in on)
     assert {"ae-visa", "eu-schengen-visa", "in-passport"} <= on
+
+
+def test_grain_is_added_to_the_edge_band_when_the_photo_is_noisy(monkeypatch):
+    img, alpha, _ = _scene(noise=6.0, edge_blur=3.0)
+    smooth_fg = cv2.GaussianBlur(img, (0, 0), 3).astype(np.float32) / 255   # estimate: no grain
+    out, rep = finish_source(img, alpha, smooth_fg, _face(), BOX, "#FFFFFF")
+    assert rep.grain_added > 0.005 and rep.grain_added == rep.photo_grain
+    monkeypatch.setattr(config, "FINISH_GRAIN_MAX_SIGMA", 0.0)              # grain off
+    off, rep0 = finish_source(img, alpha, smooth_fg, _face(), BOX, "#FFFFFF")
+    assert rep0.grain_added == 0.0
+    diff = out.astype(np.float32) - off.astype(np.float32)
+    mid = (alpha > 0.5) & (alpha < 0.95)
+    # Grain of the photo's measured size, scaled by alpha in the composite (alpha 0.5-0.95).
+    assert diff[mid].std() > 0.4 * rep.grain_added * 255
+    assert (diff[alpha == 0] == 0).all(), "never on the background"
+
+
+def test_edge_is_softened_when_the_photo_outline_is_softer_than_the_mask():
+    """A soft (out-of-focus) photo with a crisp cut-out: the mask edge gets softer."""
+    img, _, _ = _scene(noise=1.0, edge_blur=3.0, wall=(230, 230, 230), person=(60, 50, 45))
+    crisp = np.zeros((H, W), np.float32)
+    cv2.circle(crisp, (CX, CY), R, 1.0, -1)
+    crisp = cv2.GaussianBlur(crisp, (0, 0), 0.6)
+    crisp[crisp < 1e-3] = 0
+    _, rep = finish_source(img, crisp, img.astype(np.float32) / 255, _face(), BOX, "#FFFFFF")
+    assert rep.photo_edge_sigma is not None and rep.alpha_edge_sigma is not None
+    assert rep.photo_edge_sigma > rep.alpha_edge_sigma + 1.0
+    # Wanted: sqrt(photo^2 - alpha^2) ~ 2.5 px; capped at FINISH_EDGE_MAX_SIGMA_FACE face widths.
+    cap = config.FINISH_EDGE_MAX_SIGMA_FACE * _face().box.width
+    assert rep.edge_soften_sigma == pytest.approx(cap, rel=0.01)
+
+
+def test_edge_not_softened_when_mask_matches_the_photo():
+    img, alpha, _ = _scene(noise=1.0, edge_blur=1.0, wall=(230, 230, 230), person=(60, 50, 45))
+    _, rep = finish_source(img, alpha, img.astype(np.float32) / 255, _face(), BOX, "#FFFFFF")
+    assert rep.edge_soften_sigma < 0.6

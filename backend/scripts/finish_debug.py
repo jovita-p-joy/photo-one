@@ -82,7 +82,7 @@ def main() -> int:
     docs = documents_from_disk()
     OUT.mkdir(parents=True, exist_ok=True)
     out_file = OUT / "finish.json"
-    data = json.loads(out_file.read_text()) if out_file.exists() else {}
+    data = json.loads(out_file.read_text(encoding="utf-8")) if out_file.exists() else {}
     paths = [p for p in example_paths() if not args.only or p.stem in args.only]
     for p in paths:
         for model in args.models:
@@ -112,7 +112,7 @@ def main() -> int:
                       f"wb={f.get('wb_used')} {f.get('wb_gains')} exp={f.get('exposure_gain')} "
                       f"guard={f.get('skin_guard_scale')} soften={f.get('edge_soften_sigma')} "
                       f"grain+={f.get('grain_added')}", flush=True)
-            out_file.write_text(json.dumps(data, indent=1))   # after every photo (see edge_debug)
+            out_file.write_text(json.dumps(data, indent=1), encoding="utf-8")   # after every photo (see edge_debug)
             print(f"{'':22} {model:24} {time.perf_counter() - t:.1f} s", flush=True)
     return 0
 

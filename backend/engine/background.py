@@ -195,10 +195,14 @@ class Zones:
     shoulder: 0-1 weight, 0 above SHOULDER_BELOW_CHIN eye-to-chin distances below the chin,
               rising to 1 over SHOULDER_RAMP of that distance (a soft seam, not a hard row).
     face:     the landmark hull: never recoloured, never thinned.
+    top:      rows above the eye line, outside the hull: the top of the head (convex).
+    face_w:   face width in px (sizes given in face widths are scaled with it).
     """
     hair: np.ndarray
     shoulder: np.ndarray
     face: np.ndarray
+    top: np.ndarray | None = None
+    face_w: float = 0.0
 
 
 def zones(face: FaceData, shape: tuple[int, int], offset: tuple[int, int] = (0, 0)) -> Zones:
@@ -214,7 +218,8 @@ def zones(face: FaceData, shape: tuple[int, int], offset: tuple[int, int] = (0, 
     start = chin_y + config.SHOULDER_BELOW_CHIN * d
     ramp = np.clip((rows - start) / max(config.SHOULDER_RAMP * d, 1.0), 0.0, 1.0)
     shoulder = np.broadcast_to(ramp, shape).astype(np.float32)
-    return Zones(hair, shoulder, hull)
+    top = np.broadcast_to(rows < eye_y, shape) & ~hull
+    return Zones(hair, shoulder, hull, top, float(face.box.width))
 
 
 def model_px(crop_shape: tuple[int, int]) -> float:
@@ -281,8 +286,94 @@ def _local_mean_colour(rgb01: np.ndarray, weight: np.ndarray, sigma: float) -> t
             cv2.resize(w_small, up, interpolation=cv2.INTER_LINEAR))
 
 
+def close_mask(a: np.ndarray, radius: int) -> np.ndarray:
+    """Morphological closing (dilate, then erode, disk of `radius`) with everything outside
+    the array counted as BACKGROUND.
+
+    OpenCV's default border counts the outside as foreground for the erosion, so a closing
+    filled any strip of wall narrower than the disk between the person and the image edge
+    (blocky wall "notches" kept as person beside a shoulder at the photo's side, dark_blue).
+    Padding with zeros first fixes that, and removes nothing: a closing never lowers a pixel,
+    and a body running off the photo's bottom edge keeps its rows (the dilation fills the
+    padding next to it first)."""
+    p = radius + 1
+    padded = cv2.copyMakeBorder(a, p, p, p, p, cv2.BORDER_CONSTANT, value=0)
+    closed = cv2.morphologyEx(padded, cv2.MORPH_CLOSE, _disk(radius))
+    return closed[p:-p, p:-p]
+
+
+def drop_unsure_far(out: np.ndarray, raw: np.ndarray, zone: np.ndarray, max_dist: float) -> np.ndarray:
+    """Remove mask pixels inside `zone` that the model was unsure of AND that are far from
+    anything it was sure of.
+
+    Sure = RAW alpha >= HAIR_UNSURE_MAX_ALPHA. A pixel more than `max_dist` px from every sure
+    pixel, with raw alpha below that, becomes background. The normal soft edge of the hair is
+    a few px from the sure hair and stays; a flap of wall or a curtain edge the model
+    half-kept beside the head (isnet on the real upload: raw alpha at most ~0.89, 40 px from
+    the head) goes, whatever its shape."""
+    sure = (raw >= config.HAIR_UNSURE_MAX_ALPHA).astype(np.uint8)
+    if not sure.any():
+        return out
+    # distanceTransform: each pixel's distance to the nearest zero pixel, so invert `sure`.
+    dist = cv2.distanceTransform(1 - sure, cv2.DIST_L2, 5)
+    drop = zone & (dist > max_dist) & (raw < config.HAIR_UNSURE_MAX_ALPHA) & (out > 0)
+    if not drop.any():
+        return out
+    res = out.copy()
+    res[drop] = 0.0
+    return res
+
+
+def close_head_top(out: np.ndarray, guide: np.ndarray, top: np.ndarray, radius: int) -> np.ndarray:
+    """Fill dents in the outline at the top of the head (`top`: above the eye line).
+
+    The 0.5 outline is closed with a disk of `radius` (close_mask: the photo's edge counts as
+    background) and softened by ~1 px like the rest of the edge; alpha is raised to it inside
+    `top`, weighted by how far each pixel's colour is from the nearby wall (taken outside the
+    closed outline): dark hair a little off the wall's colour fills in, a pixel of the wall
+    itself does not (it would show as a blotch of wall). The shape, not the colour, says the
+    hair goes on: where hair is nearly the wall's colour the model cuts a dent there."""
+    binary = (out > config.MASK_THRESHOLD).astype(np.uint8)
+    closed = close_mask(binary, radius)
+    new = closed.astype(bool) & ~binary.astype(bool) & top
+    if not new.any():
+        return out
+    img = guide.astype(np.float32) / 255.0
+    wall_col, wall_w = _local_mean_colour(img, ~closed.astype(bool) & (out < 0.05), config.HALO_COLOUR_SIGMA_PX)
+    lo, hi = config.HAIR_TOP_WALL_DIST_MIN, config.HAIR_TOP_WALL_DIST_FULL
+    not_wall = np.clip((np.linalg.norm(img - wall_col, axis=2) - lo) / max(hi - lo, 1e-6), 0.0, 1.0)
+    not_wall[wall_w <= 0.01] = 0.0
+    soft = cv2.GaussianBlur(closed.astype(np.float32), (0, 0), config.EDGE_FEATHER_SIGMA_PX) * not_wall
+    res = out.copy()
+    grow = cv2.dilate(new.astype(np.uint8), _disk(2)).astype(bool) & top
+    res[grow] = np.maximum(res[grow], soft[grow])
+    return res
+
+
+def fill_hair_holes(out: np.ndarray, guide: np.ndarray, zone: np.ndarray, radius: int) -> np.ndarray:
+    """Raise alpha of see-through pixels inside the hair outline whose colour is NOT the wall's.
+
+    Inside = within the 0.5 outline with gaps up to `radius` px closed (close_mask). The wall
+    colour comes from clear background OUTSIDE that outline (the hole itself may be skin).
+    Weight: 0 below HAIR_HOLE_WALL_DIST_MIN from the wall colour, 1 from _FULL; alpha only
+    goes up. A gap between strands shows the wall, so it stays see-through; the light skin of
+    a parting the model called background (a white notch) becomes the person again."""
+    sil = close_mask((out > config.MASK_THRESHOLD).astype(np.uint8), radius).astype(bool)
+    holes = sil & zone & (out < 0.95)
+    if not holes.any():
+        return out
+    img = guide.astype(np.float32) / 255.0
+    wall_col, wall_w = _local_mean_colour(img, ~sil & (out < 0.05), config.HALO_COLOUR_SIGMA_PX)
+    d = np.linalg.norm(img - wall_col, axis=2)
+    lo, hi = config.HAIR_HOLE_WALL_DIST_MIN, config.HAIR_HOLE_WALL_DIST_FULL
+    w = np.clip((d - lo) / max(hi - lo, 1e-6), 0.0, 1.0)
+    w[~holes | (wall_w <= 0.01)] = 0.0
+    return np.maximum(out, w).astype(np.float32)
+
+
 def refine_edge(
-    alpha: np.ndarray, guide: np.ndarray, band: np.ndarray, protect: np.ndarray | None = None
+    alpha: np.ndarray, guide: np.ndarray, band: np.ndarray, protect: np.ndarray | None = None,
+    fill_zone: np.ndarray | None = None,
 ) -> np.ndarray:
     """Sharpen the alpha edge using the photo itself; change pixels only inside `band`.
 
@@ -298,6 +389,12 @@ def refine_edge(
        alpha = (I-B).(F-B) / |F-B|^2 (I projected onto the line from B to F). We only ever
        LOWER alpha with this, only for bright pixels (so dark hair is never thinned) and
        never inside `protect` (the face landmark hull: the face edge must stay intact).
+    3. Hair colour matting: inside `fill_zone` (the hair zone), where the hair colour at the
+       edge and the wall colour are clearly different, the projection (onto the line from the
+       wall to the EDGE hair colour) decides the alpha of pixels the model was unsure about,
+       up or down; pixels it was sure about can only go up. Black hair on a navy wall has the
+       wall's brightness, so step 1 cannot see that edge and left alpha ~0.5 (a light grey band
+       on white at the parting, dark_blue); the hue tells them apart.
 
     alpha: float32 H x W 0-1. guide: RGB uint8 H x W x 3 (the photo crop). Returns float32 0-1.
     """
@@ -368,6 +465,35 @@ def refine_edge(
         # Move alpha towards the projection by `gate`, and only ever downwards.
         cur = a[idx]
         a[idx] = cur - g * (cur - np.minimum(cur, proj))
+
+    if fill_zone is not None:
+        # Hair colour right at the edge: a thin ring of solid pixels just inside the outline.
+        solid = (a0 > 0.95).astype(np.uint8)
+        ring = inner & ~cv2.erode(solid, _disk(config.HAIR_FILL_RING_PX)).astype(bool)
+        h_col, h_w = _local_mean_colour(img, ring, config.HAIR_FILL_SIGMA_PX)
+        lo2, hi2 = config.HAIR_FILL_MIN_CONTRAST, config.HAIR_FILL_FULL_CONTRAST
+        fill = np.clip((np.linalg.norm(h_col - b_col, axis=2) - lo2) / max(hi2 - lo2, 1e-6), 0.0, 1.0)
+        fill[~(b & fill_zone[box])] = 0.0
+        if fill.any():
+            idx = np.nonzero(fill)
+            bc, fc, px, g = b_col[idx], h_col[idx], img[idx], fill[idx]
+            d = fc - bc
+            d2 = (d * d).sum(axis=1)
+            t = ((px - bc) * d).sum(axis=1) / np.maximum(d2, 1e-6)
+            # Distance from the wall-to-hair colour line: a third colour (parting skin) is not
+            # a mix of the two, and its projection means nothing.
+            off = np.linalg.norm((px - bc) - t[:, None] * d, axis=1)
+            proj = np.clip(t, 0.0, 1.0)
+            # Both colours seen nearby, and far enough apart (distance > 0.08) to tell apart.
+            g[(b_w[idx] <= 0.01) | (h_w[idx] <= 0.01) | (d2 <= 0.0064)
+              | (off > config.HAIR_FILL_MAX_OFF_LINE)] = 0.0
+            # Where the model was unsure (input alpha < UNCERTAIN_HIGH) the colour decides, up
+            # or down: a half-transparent strip of wall-coloured pixels above dark hair goes to
+            # wall instead of showing as a grey band on white. Where the model was sure, colour
+            # may only add: dark strands inside the hair can project low, and must not become holes.
+            cur = a[idx]
+            target = np.where(a0[idx] < config.UNCERTAIN_HIGH, proj, np.maximum(cur, proj))
+            a[idx] = cur + g * (target - cur)
     return out
 
 
@@ -434,7 +560,7 @@ def clean_mask(
     scale = model_px(out.shape)
     if zones is not None:
         r = max(1, round(config.HAIR_CLOSE_MODEL_PX * scale))
-        closed = cv2.morphologyEx(out, cv2.MORPH_CLOSE, _disk(r))
+        closed = close_mask(out, r)
         out = np.where(zones.hair, np.maximum(out, closed), out).astype(np.float32)
 
     # d) Soften: a ~1 px Gaussian removes stair-steps from the upscaled mask.
@@ -444,15 +570,27 @@ def clean_mask(
     #    notched the outline (ragged shoulders, part 15 diagnosis).
     if guide is not None:
         hair_band = band if zones is None else band & (zones.shoulder < 0.5)
-        out = refine_edge(out, guide, hair_band, protect=face_mask)
+        out = refine_edge(out, guide, hair_band, protect=face_mask,
+                          fill_zone=None if zones is None else zones.hair)
+    # e1) Hair zone: drop what the model was unsure of far from what it was sure of
+    #     (drop_unsure_far), and
+    #     fill see-through pixels inside the hair that are not the wall's colour (fill_hair_holes).
+    if zones is not None:
+        if zones.face_w > 0:
+            out = drop_unsure_far(out, alpha, zones.hair, config.HAIR_UNSURE_MAX_DIST_FACE * zones.face_w)
+        if guide is not None:
+            out = fill_hair_holes(out, guide, zones.hair & ~face_mask,
+                                  max(1, round(config.HAIR_HOLE_CLOSE_MODEL_PX * scale)))
+        if guide is not None and zones.top is not None and zones.face_w > 0:
+            out = close_head_top(out, guide, zones.top, max(1, round(config.HAIR_TOP_CLOSE_FACE * zones.face_w)))
     # e2) Shoulder zone: a smooth outline. Close small notches in the 0.5 outline, blur it,
     #     then turn the blur back into a narrow soft edge: with a Gaussian of sigma s, the
     #     blurred step rises by 1/(s*sqrt(2*pi)) per px at the outline, so multiplying by
     #     s*sqrt(2*pi)/edge_px makes the 0-to-1 transition about edge_px wide. Blended in by
     #     the zone weight, so there is no seam at the zone's top.
     if zones is not None and zones.shoulder.any():
-        b = cv2.morphologyEx((out > config.MASK_THRESHOLD).astype(np.uint8), cv2.MORPH_CLOSE,
-                             _disk(max(1, round(config.SHOULDER_CLOSE_MODEL_PX * scale))))
+        b = close_mask((out > config.MASK_THRESHOLD).astype(np.uint8),
+                       max(1, round(config.SHOULDER_CLOSE_MODEL_PX * scale)))
         s = config.SHOULDER_SMOOTH_MODEL_PX * scale
         blurred = cv2.GaussianBlur(b.astype(np.float32), (0, 0), s)
         k = s * np.sqrt(2 * np.pi) / max(config.SHOULDER_EDGE_MODEL_PX * scale, 1.0)

@@ -42,7 +42,11 @@ FINISH_DOCS = [("in-passport", "white, in-passport"), ("eu-schengen-visa", "ligh
 FINISH_NUMBERS = [("wb_used", "white balance used"), ("wb_gains", "WB gains (R, G, B)"),
                   ("exposure_gain", "exposure gain"), ("skin_guard_scale", "skin guard (1 = full)"),
                   ("skin_dL", "face change L*"), ("skin_dab", "face change a*b*"),
-                  ("edge_soften_sigma", "edge softened, px"), ("grain_added", "grain added (0-1)")]
+                  ("photo_edge_sigma", "photo blur across outline, px"),
+                  ("alpha_edge_sigma", "mask blur on outline, px"),
+                  ("edge_soften_sigma", "edge softened by, px"),
+                  ("photo_grain", "photo grain (0-1)"), ("grain_added", "grain added to edge (0-1)")]
+CHANGE_GAIN = 8       # the change map shows |after - before| x this (grain and edge are subtle)
 SCORES = [("halo_px", "halo on target"), ("probe_halo_px", "halo on dark probe"),
           ("hole_px", "holes (hair top)"), ("grey_px", "old-wall pixels"), ("strand_px", "fine-hair px kept"),
           ("model_s", "model s")]
@@ -104,11 +108,22 @@ def finish_cell(photo: str, label: str, data: dict) -> str:
             continue
         img = Image.open(path).convert("RGB")
         boxes = finish_boxes(e["guides"], Image.open(before))   # same boxes before and after
+        if label == "after" and "hair_top" in boxes:
+            # Where the finish changed pixels at the hair edge, amplified: grain and edge
+            # softening are a few levels each, invisible side by side at this size.
+            a = np.asarray(img, np.int16)
+            b = np.asarray(Image.open(before).convert("RGB"), np.int16)
+            diff = np.clip(np.abs(a - b).max(axis=2) * CHANGE_GAIN, 0, 255).astype(np.uint8)
+            boxes = {**boxes, "change_x8": boxes["hair_top"]}
+            change = Image.fromarray(diff).convert("RGB")
+        else:
+            change = None
         thumb = img.resize((max(1, round(img.width * HEAD_H / img.height)), HEAD_H), Image.LANCZOS)
         parts.append(f"<div><b>{html.escape(name)}</b> &middot; verdict {e.get('verdict_' + label)}"
                      f"<img src='{b64(thumb, 'JPEG')}' height='{HEAD_H}' onclick='zoom(this)' alt='output'>"
                      "<div class='z'>" + "".join(
-                         f"<div>{k.replace('_', ' ')}<img src='{b64(zoom(img, b))}' onclick='zoom(this)' alt='{k}'></div>"
+                         f"<div>{k.replace('_', ' ')}<img src='{b64(zoom(change if k == 'change_x8' else img, b))}' "
+                         f"onclick='zoom(this)' alt='{k}'></div>"
                          for k, b in boxes.items()) + "</div>")
         if label == "after" and e.get("finish"):
             f = e["finish"]
@@ -122,7 +137,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", type=Path, default=BACKEND / "eval" / "quality.html")
     args = ap.parse_args(argv)
-    scores = {tag: json.loads((OUT / tag / "scores.json").read_text()) if (OUT / tag / "scores.json").exists() else {}
+    scores = {tag: json.loads((OUT / tag / "scores.json").read_text(encoding="utf-8")) if (OUT / tag / "scores.json").exists() else {}
               for tag in {r[0] for r in RUNS}}
     photos = sorted({p for tag in scores.values() for p in tag})
     if not photos:
@@ -156,10 +171,12 @@ def main(argv: list[str] | None = None) -> int:
            "white balance from the old wall (only a light, nearly grey wall), an exposure lift (never darker), "
            "a skin-tone guard on the face, colour-noise reduction, matched grain and edge softness, a light "
            "wrap of the new background on the outer edge and light sharpening after the resize. No reshaping. "
-           "The background stays exactly the rule's colour. Same zoom boxes before and after.</p>",
+           "The background stays exactly the rule's colour. Same zoom boxes before and after. "
+           "<b>change x8</b> = where the finish changed the hair edge (|after - before| x 8, white = more): "
+           "grain and edge softening show as a speckled band along the outline.</p>",
            "<table><tr><th>photo</th>" + "".join(f"<th>{html.escape(r[2])}</th>" for r in RUNS)
            + "<th>Studio finish: before (final model)</th><th>Studio finish: after</th></tr>"]
-    fdata = json.loads((FINISH / "finish.json").read_text()) if (FINISH / "finish.json").exists() else {}
+    fdata = json.loads((FINISH / "finish.json").read_text(encoding="utf-8")) if (FINISH / "finish.json").exists() else {}
 
     for photo in photos:
         # Same zoom boxes for every column: from the first run that has this photo.

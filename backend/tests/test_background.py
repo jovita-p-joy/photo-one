@@ -15,6 +15,8 @@ import pytest
 
 from engine import config
 from engine.background import (
+    close_mask,
+    drop_unsure_far,
     bg_model_available,
     clean_mask,
     composite,
@@ -196,6 +198,85 @@ def test_refine_edge_does_not_touch_dark_pixels_beyond_guided_filter():
     dark = (guide // 4).astype(np.uint8)
     out = refine_edge(alpha, dark, band)
     assert out[:, STRANDS].mean() > 0.2
+
+
+def test_close_mask_does_not_fill_wall_strip_at_image_border():
+    """A narrow wall strip between the person and the photo's side must stay wall (OpenCV's
+    default border made the closing fill it: a blocky wall notch beside the shoulder)."""
+    m = np.zeros((80, 100), np.uint8)
+    m[:, :94] = 1                              # person up to 6 px from the right border
+    plain = cv2.morphologyEx(m, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13)))
+    assert plain[:, 94:].all(), "the old behaviour this guards against"
+    assert not close_mask(m, 6)[:, 94:].any()
+
+
+def test_close_mask_still_closes_notches_and_keeps_border_rows():
+    m = np.zeros((80, 100), np.uint8)
+    m[30:, 20:80] = 1                          # body running off the bottom edge
+    m[30:40, 48:52] = 0                        # a 4 px notch from the top of the body
+    out = close_mask(m, 4)
+    assert out[31:40, 48:52].all(), "notch narrower than the disk is closed (all but its mouth row)"
+    assert out[-1, 20:80].all(), "the bottom rows at the image border are kept"
+    assert not out[:, :18].any() and not out[:, 82:].any()
+
+
+def _flap_mask(raw_peak):
+    """Head (disc, model sure) + a flap 30 px to its left joined at the bottom, as (alpha, raw)."""
+    a = np.zeros((160, 160), np.float32)
+    a[_disc(a.shape, (100, 80), 45)] = 1.0
+    a[30:130, 20:34] = 1.0                     # 14 px wide flap, left of the head
+    a[120:140, 20:80] = 1.0                    # joined to the body at its bottom
+    raw = a.copy()
+    raw[30:120, 20:34] = raw_peak              # what the model thought of the flap
+    return a, raw
+
+
+def test_drop_unsure_far_removes_what_the_model_doubted_far_from_the_head():
+    a, raw = _flap_mask(0.7)
+    out = drop_unsure_far(a, raw, np.ones_like(a, bool), max_dist=10)
+    assert out[30:105, 20:34].max() == 0.0, "the flap is gone (except within 10 px of sure pixels)"
+    assert (out[_disc(a.shape, (100, 80), 45)] == 1.0).all(), "the head is untouched"
+
+
+def test_drop_unsure_far_keeps_what_the_model_was_sure_of():
+    a, raw = _flap_mask(0.95)
+    assert np.array_equal(drop_unsure_far(a, raw, np.ones_like(a, bool), max_dist=10), a)
+
+
+def test_drop_unsure_far_keeps_the_soft_edge_next_to_the_hair():
+    a = np.zeros((100, 100), np.float32)
+    a[_disc(a.shape, (50, 50), 30)] = 1.0
+    raw = cv2.GaussianBlur(a, (0, 0), 3)       # soft, unsure edge 2-8 px wide
+    a = raw.copy()
+    out = drop_unsure_far(a, raw, np.ones_like(a, bool), max_dist=10)
+    # Only the blur's faint far tail may go (invisible); the edge itself stays.
+    assert np.array_equal(out[a >= 0.05], a[a >= 0.05])
+
+
+def test_drop_unsure_far_only_in_its_zone():
+    a, raw = _flap_mask(0.7)
+    assert np.array_equal(drop_unsure_far(a, raw, np.zeros_like(a, bool), max_dist=10), a)
+
+
+def test_refine_edge_hair_colour_decides_dark_hair_on_dark_wall():
+    """Black hair on a navy wall of the same brightness: brightness cannot tell them apart,
+    the hue can. In the hair zone an unsure strip of hair-coloured pixels goes UP and an unsure
+    strip of wall-coloured pixels goes DOWN."""
+    hair, wall = np.array([36, 33, 28], np.uint8), np.array([32, 43, 65], np.uint8)
+    img = np.empty((120, 120, 3), np.uint8)
+    img[:] = wall
+    img[60:] = hair                            # hair below row 60
+    alpha = np.zeros((120, 120), np.float32)
+    alpha[60:] = 1.0
+    alpha[56:60] = 0.5                         # unsure, wall-coloured (above the hair)
+    alpha[60:64] = 0.5                         # unsure, hair-coloured (top rows of the hair)
+    band = np.zeros_like(alpha, bool)
+    band[50:72] = True
+    out = refine_edge(alpha, img, band, fill_zone=np.ones_like(alpha, bool))
+    assert out[60:64, 20:100].mean() > 0.9
+    assert out[56:60, 20:100].mean() < 0.15
+    no_fill = refine_edge(alpha, img, band)
+    assert no_fill[60:64, 20:100].mean() < 0.9, "without the colour step the strip stays unsure"
 
 
 def test_hair_top_finds_first_full_enough_row():

@@ -824,7 +824,7 @@ above), so nothing was ever cached there. Keeping the models in the project mean
 BiRefNet keeps the whole person on every photo; isnet drops both arms (tilted_smile), the left
 arm (the real upload), cuts a notch into a shoulder (perfect) and keeps a flap of wall beside
 the hair (the real upload). BiRefNet's hair outline follows the real hair; isnet's is a smooth
-dome or a ragged fringe. The 8-bit BiRefNet stays the final model.
+dome or a ragged fringe. (Which model makes the final files: see "Final model per machine" below.)
 **Why it matters for the metric:** the edge score did not see any of the big differences (it
 looks at the edge band only), and counted see-through between real hair strands at BiRefNet's
 rim as "holes" (classroom 221 vs isnet 77). The gallery now says so; judge it by the pictures.
@@ -853,3 +853,68 @@ on the five examples, for both models and both documents, every verdict was unch
 softening measured 0 on all five: their masks are already as soft as the photos; it acts only
 when a mask is crisper than a soft (e.g. webcam) photo. Fixed grain seed: the same photo always
 gives the same file.
+
+## 2026-12-09 — Final model per machine: isnet on the laptop, BiRefNet on a server
+**What:** `FINAL_BG_MODEL` defaults to empty: the isnet files made at upload are the final
+files, released at payment. Setting `FINAL_BG_MODEL=birefnet-portrait-int8` (API and worker)
+re-renders after payment with the 8-bit BiRefNet (`render_final` job).
+**Why:** BiRefNet looks better (see the entry above) but needs several GB of RAM and 1-2 min per
+photo on a CPU; on this 8 GB laptop it competes with everything else. A server with more RAM
+turns it on with one setting; the code path is the same and the e2e tests run it with isnet.
+
+## 2026-12-09 — Mask clean-up: border-safe closing, hair colour, unsure flaps, head-top dents
+**What** (`engine/background.py`, settings in `engine/config.py`):
+- `close_mask`: morphological closing with the image padded by zeros. OpenCV's default border
+  counts as "foreground" for a closing, so a strip of wall at the photo's edge next to a
+  shoulder was filled in (isnet's blocky shoulder notches on dark_blue).
+- Hair colour matting in `refine_edge`: in the hair zone, uncertain edge pixels are re-decided
+  by where their colour lies between the nearby wall colour and the nearby hair colour (from a
+  ring just inside the hair), only when the two differ enough and the pixel lies near the line
+  between them. Brightness alone cannot separate black hair from a navy wall.
+- `drop_unsure_far`: in the hair zone, mask pixels the model was unsure of (raw alpha < 0.9)
+  and more than 0.05 face widths from anything it was sure of are dropped (isnet kept a flap
+  of grey wall beside the hair on the real upload, raw alpha <= 0.89). A first version keyed on
+  thin shapes missed it once the flap joined the shoulder; "unsure and far" does not depend on
+  shape.
+- `fill_hair_holes` / `close_head_top`: inside the hair outline, see-through pixels far from
+  the wall's colour are the person; above the eye line, dents up to 0.12 face widths in the
+  outline are closed where the colour is not the wall's. BiRefNet cut a notch at the hair
+  parting on dark_blue (white on the white background).
+**Why:** each fixes a defect seen in the gallery; each is limited to a zone (hair, top of the
+head, shoulders) and only ever moves alpha towards what the colours support, so a real gap
+showing the wall stays a gap. Halo stays 0 on all five photos for both models.
+
+## 2026-12-09 — Studio finish: grain and edge softening actually applied
+**What:** the edge sharpness is now measured on the outline's ridge (where the mask goes from
+background to person and the photo has contrast there), the photo's blur and the mask's blur at
+the same pixels, and the difference is added as blur in the edge band (capped). Grain is the
+face's measured noise (robust: median absolute deviation of a high-pass), slightly correlated
+like camera noise, added in the edge band where the colours were re-estimated.
+**Why:** both measured 0.0 on every photo: the old measurement averaged over the whole band
+(mostly flat), so the photo always looked as sharp as the mask, and the grain was compared
+with a band that already had the photo's own grain. `quality.html` shows the values and a
+"change x8" crop (where the finish changed pixels) so it can be checked.
+
+## 2026-12-09 — Development upload limit
+**What:** with `ENVIRONMENT=development` the upload rate limit is `DEV_UPLOAD_RATE` (200 per
+10 min, per IP and per user) instead of 10. Tests run with `ENVIRONMENT=test`.
+**Why:** testing the camera and the e2e runs hit 10 uploads in minutes. Production is unchanged.
+
+## 2026-12-09 — Logout revokes the session token
+**What:** `users.token_version` (migration 0004); every session JWT carries it as `tv`; a token
+whose `tv` differs from the column is refused; logout adds 1 (one SQL UPDATE). Old tokens
+without `tv` count as 0.
+**Why:** a JWT is valid until it expires, so clearing the cookie did not end a copied or
+stolen session. A version per user is one integer column and one check on a row that is read
+anyway (the role comes from the DB). It signs the user out on all devices at once; per-device
+sessions would need a sessions table, not needed yet.
+
+## 2026-12-09 — Demo through a Cloudflare quick tunnel
+**What:** `backend/scripts/demo_up.ps1` builds the site, opens `cloudflared tunnel --url`
+(a temporary https://*.trycloudflare.com address, no account) and starts API, worker and
+`vite preview` with `FRONTEND_ORIGIN` / `PUBLIC_API_URL` set to that address. Vite allows
+`.trycloudflare.com` hosts. `backend/scripts/reset_dev_db.ps1` starts the development database
+from empty (refuses unless ENVIRONMENT=development and the database is local).
+**Why:** a client can try it on their own phone with no hosting set up; HTTPS lets the phone
+camera work. The site is public while it runs (payments are the mock provider), so it is only
+started by hand.
