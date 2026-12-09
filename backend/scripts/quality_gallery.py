@@ -30,6 +30,7 @@ import numpy as np
 from PIL import Image
 
 BACKEND = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(BACKEND))
 OUT = BACKEND / "eval" / "edge_debug"
 RUNS = [("before", "isnet-general-use", "Before (old edges, isnet)"),
         ("after", "isnet-general-use", "After: preview model (isnet)"),
@@ -46,10 +47,63 @@ FINISH_NUMBERS = [("wb_used", "white balance used"), ("wb_gains", "WB gains (R, 
                   ("alpha_edge_sigma", "mask blur on outline, px"),
                   ("edge_soften_sigma", "edge softened by, px"),
                   ("photo_grain", "photo grain (0-1)"), ("grain_added", "grain added to edge (0-1)")]
+STUDIO = OUT / "studio"
+STUDIO_H = 420        # px, height of each studio portrait
+STUDIO_FACE_W = 320   # px, width of the face zoom
 CHANGE_GAIN = 8       # the change map shows |after - before| x this (grain and edge are subtle)
 SCORES = [("halo_px", "halo on target"), ("probe_halo_px", "halo on dark probe"),
           ("hole_px", "holes (hair top)"), ("grey_px", "old-wall pixels"), ("strand_px", "fine-hair px kept"),
           ("model_s", "model s")]
+
+
+def studio_section() -> str:
+    """Demo studio mode: the normal in-passport file, then light / medium / strong (from
+    scripts/studio_debug.py), each with a face zoom (same box in every column)."""
+    path = STUDIO / "studio.json"
+    if not path.exists():
+        return "<p class='miss'>Demo studio mode: not run (python scripts\\studio_debug.py).</p>"
+    from engine import config      # the current default strength, to mark it
+    data = json.loads(path.read_text(encoding="utf-8"))
+    names = ["normal"] + list(config.STUDIO_RETOUCH_STRENGTHS)
+    head = "".join(f"<th>{'Normal in-passport file' if n == 'normal' else 'Studio: ' + n}"
+                   f"{' (current default)' if n == config.STUDIO_RETOUCH else ''}</th>" for n in names)
+    rows = []
+    for photo, variants in data.items():
+        g = variants.get("normal", next(iter(variants.values())))["guides"]
+        cells = [f"<td><b>{html.escape(photo)}</b></td>"]
+        for n in names:
+            v = variants.get(n)
+            f = STUDIO / f"{photo}__{n}.png"
+            if v is None or not f.exists():
+                cells.append("<td class='miss'>-</td>")
+                continue
+            img = Image.open(f).convert("RGB")
+            full = img.resize((round(img.width * STUDIO_H / img.height), STUDIO_H), Image.LANCZOS)
+            vg = v["guides"]
+            # Face box from this file's own guides (framing differs between normal and studio).
+            hh = vg["chin_y"] - vg["top_y"]
+            fx0, fx1 = vg["eye_x"] - 0.42 * hh, vg["eye_x"] + 0.42 * hh
+            fy0, fy1 = vg["top_y"] + 0.18 * hh, vg["chin_y"] + 0.02 * hh
+            face = img.crop(tuple(round(c) for c in (fx0, fy0, fx1, fy1)))
+            face = face.resize((STUDIO_FACE_W, round(face.height * STUDIO_FACE_W / face.width)), Image.LANCZOS)
+            r = v.get("retouch") or {}
+            nums = [("verdict", v["verdict"]), ("head % of height", v["head_pct"])]
+            if r:
+                nums += [("skin brighter (L*, capped)", f"{min(r.get('skin_dL_wanted', 0), r.get('skin_dL_max', 0)):.1f}"
+                          f" of max {r.get('skin_dL_max')}"),
+                         ("under-eye lift, peak L*", r.get("under_eye_lift_L"))]
+            table = "".join(f"<tr><td>{k}</td><td>{html.escape(str(val))}</td></tr>" for k, val in nums)
+            cells.append(f"<td><img src='{b64(full, 'JPEG')}' height='{STUDIO_H}' onclick='zoom(this)' alt='{n}'>"
+                         f"<div class='z'><div>face<img src='{b64(face, 'JPEG')}' onclick='zoom(this)' alt='face'></div></div>"
+                         f"<table class='s'>{table}</table></td>")
+        rows.append("<tr>" + "".join(cells) + "</tr>")
+    return ("<h2>Demo studio mode: pick a retouch strength</h2>"
+            "<p>Studio portrait framing (head aimed at 57.5 % of the height, 6 % space above the hair, face "
+            "centred, same 630 x 810 px), retouch, pure white background with a crisp edge. A DEMO look: not for "
+            "official documents. If a photo ends just under the chest, the head is made larger (up to 70 %) "
+            "instead of white below. The skin-brightness cap keeps the complexion: shadows are lifted, skin is not "
+            "lightened. Tell me light, medium or strong: it becomes STUDIO_RETOUCH.</p>"
+            f"<table><tr><th>photo</th>{head}</tr>{''.join(rows)}</table>")
 
 
 def b64(img: Image.Image, fmt: str = "PNG") -> str:
@@ -174,6 +228,8 @@ def main(argv: list[str] | None = None) -> int:
            "The background stays exactly the rule's colour. Same zoom boxes before and after. "
            "<b>change x8</b> = where the finish changed the hair edge (|after - before| x 8, white = more): "
            "grain and edge softening show as a speckled band along the outline.</p>",
+           studio_section(),
+           "<h2>Background edges and studio finish</h2>",
            "<table><tr><th>photo</th>" + "".join(f"<th>{html.escape(r[2])}</th>" for r in RUNS)
            + "<th>Studio finish: before (final model)</th><th>Studio finish: after</th></tr>"]
     fdata = json.loads((FINISH / "finish.json").read_text(encoding="utf-8")) if (FINISH / "finish.json").exists() else {}

@@ -939,3 +939,24 @@ on the phone photo (holes 0 vs 259, old-wall pixels 72 vs 265). Phone JPEGs are 
 sharpened by the camera, so our sharpening made hair and skin crunchy; now it only restores
 what the downscale softened. A customer whose wall is wrong for a no-edit document must know
 we cannot fix it afterwards, or they keep retaking with the same wall.
+
+## 2026-12-09 — Demo studio mode (studio framing + retouch), separate from documents
+**What:** `engine/studio.py`, on only with `DEMO_STUDIO=true` (API and worker;
+`demo_up.ps1 -Studio`). `studio_document(doc)` keeps the document's slug and outputs (same
+pixel sizes) but sets studio framing: head aimed at 57.5 % (middle of 55-60 %) of the height,
+6 % space above the hair, face centred, white background, edits allowed. If the photo ends
+just under the chest the head grows (up to 70 %), checked on the rotated box's bottom corners,
+rather than leaving white below. The retouch (in `finish_source`, before compositing): skin
+smoothing with a self-guided filter plus part of the pore texture put back, on a skin mask from
+the face's own colour (Mahalanobis in Lab) with eyes, brows and lips cut out by landmarks;
+face shadows lifted towards the face's 75th-percentile light; under-eye lift towards the
+cheek; S-curve contrast and clarity (weaker on skin); eye whites less red / yellow; warmer
+skin; vibrance. A skin-tone cap (3 / 5 / 7 L* for light / medium / strong) scales the light
+steps down. Crisp edge: alpha contrast x1.3, no light wrap, no edge softening. Three
+strengths in `STUDIO_RETOUCH_STRENGTHS`, shown side by side in `quality.html`.
+**Why:** a studio look sells the demo, but it breaks the document rules (head size, and
+passport offices reject retouched faces), so it can never touch real document files: it is
+a separate switch, verified against its own framing numbers, and the report carries a
+`studio_notice`. The skin cap exists because brightening the skin itself would lighten the
+customer's complexion, which is not "natural" retouching. No new dependency (OpenCV only).
+

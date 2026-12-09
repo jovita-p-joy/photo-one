@@ -19,6 +19,17 @@ from engine.rules import Document
 
 from app.services.watermark import make_preview
 
+STUDIO_NOTICE = ("Studio portrait (demo mode): studio framing and retouching. "
+                 "Not valid for passports, visas or other official documents.")
+
+
+def studio_strength() -> str | None:
+    """The demo studio retouch strength when DEMO_STUDIO is on, else None (normal documents)."""
+    from app.config import get_settings
+    from engine import config as engine_config
+
+    return engine_config.STUDIO_RETOUCH if get_settings().demo_studio else None
+
 # Order subject -> the engine's age_group (which child relaxations of the rule apply).
 AGE_GROUPS = {"adult": None, "child": "under_10", "infant": "under_1"}
 
@@ -113,7 +124,12 @@ def compute(original_jpeg: bytes, rule: dict, subject: str, watermark_text: str,
     image = load_image(original_jpeg)
     # = engine.pipeline.process(image, slug), but with the order's own rule version.
     # debug=True: also draws the check overlay the admin sees (cheap next to the analysis).
-    result = process_document(analyse(image), document, debug=True, age_group=AGE_GROUPS[subject])
+    studio = studio_strength()
+    result = process_document(analyse(image), document, debug=True, age_group=AGE_GROUPS[subject],
+                              studio=studio)
+    if studio:
+        from engine.studio import studio_document
+        document = studio_document(document)   # guides below show the studio framing range
 
     files: list[OutFile] = []
     measured = {rep.output_id: rep.measured for rep in result.reports}
@@ -148,6 +164,8 @@ def compute(original_jpeg: bytes, rule: dict, subject: str, watermark_text: str,
         "messages": [{"id": c.id, "level": c.level, "message_for_user": c.message}
                      for c in result.problems()],
         "guides": head_guides(result.reports, document.head.height_pct),
+        # Demo studio mode: the customer must see that these photos are not for documents.
+        "studio_notice": STUDIO_NOTICE if studio else None,
     }
     checks = [to_json(c.to_dict()) for c in shown + verify]
     return EngineOutput(result.status, result.verdict, report, checks, files)
@@ -182,7 +200,8 @@ def compute_final(original_jpeg: bytes, rule: dict, subject: str, force_final: b
     document = Document.model_validate(rule)
     image = load_image(original_jpeg)
     try:
-        result = process_document(analyse(image, model), document, age_group=AGE_GROUPS[subject])
+        result = process_document(analyse(image, model), document, age_group=AGE_GROUPS[subject],
+                                  studio=studio_strength())
     finally:
         if not keep_loaded:
             release_bg_session(model)

@@ -5,6 +5,8 @@
 #   .\scripts\demo_up.ps1               build the site, start tunnel + API + worker + site
 #   .\scripts\demo_up.ps1 -SkipBuild    reuse the last build (frontend\dist)
 #   .\scripts\demo_up.ps1 -NoTunnel     everything on http://127.0.0.1:4173 only
+#   .\scripts\demo_up.ps1 -Studio       demo studio mode: studio framing + retouch on white
+#                                       (NOT for official documents; see engine\studio.py)
 #
 # Needs: cloudflared (https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/
 # or: winget install --id Cloudflare.cloudflared), Postgres running, backend\.env as for development.
@@ -24,6 +26,7 @@
 param(
     [switch]$SkipBuild,
     [switch]$NoTunnel,
+    [switch]$Studio,
     [int]$Port = 4173
 )
 $ErrorActionPreference = "Stop"
@@ -75,6 +78,8 @@ if (-not $NoTunnel) {
 # Read by app\config.py (environment variables override backend\.env).
 $env:FRONTEND_ORIGIN = $public
 $env:PUBLIC_API_URL = $public
+# Read by app\config.py (demo_studio); the API and the worker both need it.
+$env:DEMO_STUDIO = if ($Studio) { "true" } else { "false" }
 Start-Window "API" $backend "& '$python' -m uvicorn app.main:app --port 8000"
 Start-Window "worker" $backend "& '$python' -m app.worker"
 Start-Window "site" $frontend "npm run preview -- --host 127.0.0.1 --port $Port --strictPort"
@@ -89,5 +94,6 @@ if (-not $ok) { Write-Warning "The API did not answer /health within 90 s: see t
 
 Write-Host ""
 Write-Host "Demo address: $public" -ForegroundColor Green
+if ($Studio) { Write-Host "Studio mode: studio framing and retouch (not for official documents)." -ForegroundColor Cyan }
 Write-Host "Wait for 'models loaded' in the worker window before the first photo."
 if (-not $NoTunnel) { Write-Host "Anyone with this address can use the site until you close the windows." -ForegroundColor Yellow }

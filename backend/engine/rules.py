@@ -68,6 +68,14 @@ class Head(_Strict):
     # [min, max] height of the eye line above the BOTTOM edge, as % of output height, when the
     # source gives one. null = not checked.
     eye_line_pct: tuple[float, float] | None = None
+    # Demo studio framing only (engine/studio.py); null in every country rule.
+    # top_margin_pct: space above the top of the head, % of output height (null = the space
+    #   left over is split by HEAD_TOP_MARGIN_SHARE).
+    # target_pct: the head % the crop aims at (null = middle of height_pct). With
+    #   top_margin_pct set, the head is made larger, up to height_pct max, rather than
+    #   leaving white below the photo's bottom edge.
+    top_margin_pct: float | None = None
+    target_pct: float | None = None
 
 
 class Expression(_Strict):

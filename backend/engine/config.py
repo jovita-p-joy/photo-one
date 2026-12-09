@@ -454,6 +454,60 @@ BG_COLOUR_FAMILIES: dict[str, dict[str, float]] = {
 }
 
 
+# ------------------------------------------------------------------ demo studio mode
+# engine/studio.py. A DEMO look: studio portrait framing and a retouch. NOT for official
+# documents (head size outside the document's range; passport offices do not accept
+# retouched faces). Used only when the API runs with DEMO_STUDIO set.
+# Framing: head (top of hair to chin) this % of the output height (the crop aims at the
+# middle), with STUDIO_TOP_MARGIN_PCT of the height above the hair; face centred left-right.
+# Each document keeps its output pixel size. If the photo does not reach far enough below the
+# chin (a webcam or a close phone photo), the head is made larger, up to STUDIO_HEAD_PCT_MAX,
+# rather than leaving white below the photo's bottom edge; the report shows the head %.
+STUDIO_HEAD_PCT = (55.0, 60.0)
+STUDIO_HEAD_PCT_MAX = 70.0
+STUDIO_TOP_MARGIN_PCT = 6.0
+STUDIO_BACKGROUND = "#FFFFFF"
+# Crisp edge: alpha in the edge band pushed away from 0.5 by this factor (1 = unchanged), so
+# the faint fringe of half-transparent pixels goes. No light wrap, no edge softening.
+STUDIO_EDGE_CONTRAST = 1.3
+# Retouch strengths shown side by side in eval/quality.html; STUDIO_RETOUCH is the default.
+# smooth:       skin smoothing (edge-preserving), 0-1. Never on eyes, brows, lips, hair.
+# texture_keep: share of the fine skin texture (pores) put back after smoothing (not plastic).
+# face_light:   share of the face's shadow (below its 75th-percentile light) lifted, 0-1.
+# bright:       face brightness lift, share of the way to white (L*), highlights roll off.
+# under_eye:    share of the gap to the cheek's brightness lifted under each eye.
+# contrast:     S-curve on brightness (whole person). clarity: local contrast (less on skin).
+# eye_white:    redness / yellowness taken out of the eye whites, and a small lift.
+# warmth:       Lab units added to the skin's a* (x0.6) and b*.
+# vibrance:     chroma boost for muted colours (clothes, eyes), x0.25 on skin.
+# max_skin_dL:  skin-tone guard: the median skin brightness may rise at most this (L*); the
+#               light / under-eye lift is scaled down to fit. Shadows are lifted, the
+#               complexion is not lightened.
+STUDIO_RETOUCH_STRENGTHS = {
+    "light":  {"smooth": 0.45, "texture_keep": 0.55, "face_light": 0.35, "bright": 0.04, "under_eye": 0.35,
+               "contrast": 0.08, "clarity": 0.10, "eye_white": 0.35, "warmth": 0.6, "vibrance": 0.10,
+               "max_skin_dL": 3.0},
+    "medium": {"smooth": 0.65, "texture_keep": 0.45, "face_light": 0.55, "bright": 0.07, "under_eye": 0.55,
+               "contrast": 0.12, "clarity": 0.16, "eye_white": 0.55, "warmth": 1.0, "vibrance": 0.18,
+               "max_skin_dL": 5.0},
+    "strong": {"smooth": 0.85, "texture_keep": 0.35, "face_light": 0.75, "bright": 0.10, "under_eye": 0.75,
+               "contrast": 0.16, "clarity": 0.22, "eye_white": 0.75, "warmth": 1.5, "vibrance": 0.25,
+               "max_skin_dL": 7.0},
+}
+STUDIO_RETOUCH = "medium"   # PROVISIONAL: replaced by the strength picked in quality.html
+# Sizes in face widths: smoothing radius, pore-texture blur, face-light blur, under-eye depth.
+STUDIO_SMOOTH_RADIUS_FACE = 0.03
+STUDIO_SMOOTH_EPS = 0.0025          # guided filter: edges with contrast above ~0.05 survive
+STUDIO_TEXTURE_SIGMA_FACE = 0.004
+STUDIO_LIGHT_SIGMA_FACE = 0.12
+STUDIO_UNDER_EYE_DEPTH_FACE = 0.09
+STUDIO_FEATURE_PAD_FACE = 0.02      # eyes / brows / lips protected with this margin
+# Skin = colour within this Mahalanobis distance of the cheeks' colour (fully), fading to 0 at
+# STUDIO_SKIN_DIST_MAX; only near the face (STUDIO_SKIN_REACH_FACE face widths around it).
+STUDIO_SKIN_DIST_FULL = 2.5
+STUDIO_SKIN_DIST_MAX = 4.0
+STUDIO_SKIN_REACH_FACE = 1.0
+
 def quality_for(overrides: dict[str, float] | None = None) -> dict[str, float]:
     """QUALITY with a document's overrides applied (keys are checked when rules load)."""
     return {**QUALITY, **(overrides or {})}

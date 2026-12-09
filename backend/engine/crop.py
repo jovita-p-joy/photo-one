@@ -116,6 +116,15 @@ def _fit_axis(start: float, length: float, limit: int) -> float:
     return start
 
 
+def _bottom_inside(cx: float, cy: float, angle: float, x0: float, y1: float, width: float, img_h: int) -> bool:
+    """Do both bottom corners of a box (x0..x0+width at row y1, in the frame rotated by
+    `angle` about (cx, cy), as apply_crop cuts it) lie on or above the photo's bottom edge?"""
+    m = cv2.invertAffineTransform(cv2.getRotationMatrix2D((cx, cy), angle, 1.0))
+    corners = np.array([[x0, y1, 1.0], [x0 + width, y1, 1.0]], np.float64)
+    src_y = corners @ m[1]
+    return bool((src_y <= img_h + config.CROP_EDGE_TOLERANCE_PX).all())
+
+
 def compute_crop(face: FaceMeasurement, head: HeadTop, document: Document, output: Output) -> CropPlan | CropFailure:
     """Plan the crop of `output` (an output with crop: true) from the measured photo."""
     if not output.crop:
@@ -132,14 +141,30 @@ def compute_crop(face: FaceMeasurement, head: HeadTop, document: Document, outpu
 
     out_w, out_h = output.pixel_size()
     pct_min, pct_max = document.head.height_pct
-    target_pct = (pct_min + pct_max) / 2
+    target_pct = document.head.target_pct or (pct_min + pct_max) / 2
     # Scale: the head must become target_pct of the output height.
     scale = (target_pct / 100) * out_h / head_px
     crop_w, crop_h = out_w / scale, out_h / scale  # the box size in source pixels
 
-    x0 = eye_x - crop_w / 2
-    y0 = top_y - config.HEAD_TOP_MARGIN_SHARE * (crop_h - head_px)
     img_w, img_h = face.image_width, face.image_height
+    roll_angle = -roll if straighten else 0.0
+    margin = document.head.top_margin_pct
+    if margin is not None:
+        # Fixed space above the head (studio framing). If the box's bottom corners fall below
+        # the photo's bottom edge (the straightening rotation tilts that edge), make the head
+        # larger in steps, up to pct_max, rather than leaving white below the photo.
+        m = margin / 100
+        while True:
+            scale = (target_pct / 100) * out_h / head_px
+            crop_w, crop_h = out_w / scale, out_h / scale
+            y0 = top_y - m * crop_h
+            if target_pct >= pct_max or _bottom_inside(eye_x, eye_y, roll_angle, eye_x - crop_w / 2,
+                                                       y0 + crop_h, crop_w, img_h):
+                break
+            target_pct = min(target_pct + 0.5, pct_max)
+    else:
+        y0 = top_y - config.HEAD_TOP_MARGIN_SHARE * (crop_h - head_px)
+    x0 = eye_x - crop_w / 2
     x0 = _fit_axis(x0, crop_w, img_w)
     y0 = _fit_axis(y0, crop_h, img_h)
     bx0, by0 = int(round(x0)), int(round(y0))
@@ -168,7 +193,7 @@ def compute_crop(face: FaceMeasurement, head: HeadTop, document: Document, outpu
 
     # cv2 angles are counter-clockwise-positive on screen, and roll > 0 means the face is
     # turned counter-clockwise, so rotating by -roll levels the eyes.
-    angle = -roll if straighten else 0.0
+    angle = roll_angle
     return CropPlan(
         output_id=output.id,
         out_size=(out_w, out_h),

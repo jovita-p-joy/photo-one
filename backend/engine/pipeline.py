@@ -103,6 +103,7 @@ class ProcessResult:
     verdict: str = "fail"
     status: str = "none"
     finish: dict | None = None                     # studio finish report (edits_allowed documents)
+    studio: str | None = None                      # demo studio strength, None = normal document
 
     @property
     def files(self):
@@ -141,6 +142,8 @@ class ProcessResult:
             "outputs": [r.to_dict() for r in self.reports],
             "sheet": self.sheet.to_dict() if self.sheet else None,
             "finish": self.finish,
+            # Demo studio look: framing and retouch are NOT valid for official documents.
+            "studio": self.studio,
         }
 
 
@@ -304,7 +307,8 @@ def finishing(document: Document) -> bool:
     return config.FINISH_ENABLED and document.edits_allowed and bool(document.background.target)
 
 
-def source_for(analysis: Analysis, document: Document) -> tuple[np.ndarray, tuple[int, int, int], dict | None]:
+def source_for(analysis: Analysis, document: Document,
+               studio: str | None = None) -> tuple[np.ndarray, tuple[int, int, int], dict | None]:
     """The pixels the outputs are cut from, the colour used for padding, and the studio
     finish report (None when there is no finish).
 
@@ -313,9 +317,9 @@ def source_for(analysis: Analysis, document: Document) -> tuple[np.ndarray, tupl
     """
     if document.edits_allowed and document.background.target:
         target = document.background.target
-        if finishing(document):
+        if finishing(document) or studio:
             src, rep = finish_source(analysis.image, analysis.bg.alpha, analysis.foreground,
-                                     analysis.face.face, analysis.bg.crop_box, target)
+                                     analysis.face.face, analysis.bg.crop_box, target, studio)
             return src, parse_hex(target), rep.to_dict()
         return composite(analysis.image, analysis.bg.alpha, analysis.foreground, target), parse_hex(target), None
     return analysis.image, (0, 0, 0), None
@@ -360,21 +364,30 @@ def _finish(result: ProcessResult, analysis: Analysis, document: Document, plans
 
 
 def process_document(analysis: Analysis, document: Document, debug: bool = False,
-                     age_group: str | None = None) -> ProcessResult:
+                     age_group: str | None = None, studio: str | None = None) -> ProcessResult:
     """All outputs, verify report, print sheet and quality checks for one document.
+
+    studio: None, or a demo studio retouch strength ("light" / "medium" / "strong"): studio
+    portrait framing and retouch on white (engine/studio.py). A DEMO look, not for official
+    documents: framing is checked against the studio numbers, not the document's.
 
     age_group: None (adult) or "under_10" / "under_6" / "under_1": applies the document's
     child relaxations to the quality checks.
     A failed quality verdict does NOT stop the files being made: they are marked "preview".
     """
+    if studio:
+        from engine.studio import strength_params, studio_document
+        strength_params(studio)              # unknown strength: error now, not mid-way
+        document = studio_document(document)
     result = ProcessResult(document.slug, ok=False, failures=[], analysis=analysis.to_dict())
+    result.studio = studio
     plans: list[CropPlan] = []
     refused_scales: list[float] = []
     if analysis.face.face is None:
         result.failures.append(Check.from_bool("face_found", False, 0, 1, analysis.face.reason or RETAKE))
         return _finish(result, analysis, document, plans, age_group, debug)
 
-    src, pad_rgb, result.finish = source_for(analysis, document)
+    src, pad_rgb, result.finish = source_for(analysis, document, studio)
     source_size = (src.shape[1], src.shape[0])
     for output in document.outputs:
         alpha_out = None

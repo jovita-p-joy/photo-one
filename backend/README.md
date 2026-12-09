@@ -204,6 +204,13 @@ python scripts\quality_gallery.py      # -> eval\quality.html: before / isnet / 
 The studio finish (`engine\finish.py`, settings `FINISH_*` in `engine\config.py`) runs only for
 documents that allow edits (AE, EU, IN). `FINISH_ENABLED = False` turns it off.
 
+**Demo studio mode** (`engine\studio.py`, settings `STUDIO_*`): `DEMO_STUDIO=true` (or
+`.\scripts\demo_up.ps1 -Studio`) gives every photo studio portrait framing (head ~57.5 % of the
+height, shoulders and upper chest, face centred, same pixel sizes), a natural retouch and a pure
+white background. For demos only: not valid for official documents; the photo report carries
+`studio_notice` saying so. `python scripts\studio_debug.py` then `quality_gallery.py` shows the
+three retouch strengths side by side at the top of `quality.html`; `STUDIO_RETOUCH` picks one.
+
 `report.html`: the goal is **0 good photos rejected**. Its edge-quality column (halo / holes /
 old-wall pixels, `engine\edge_quality.py`) is a metric only: no verdict depends on it.
 `quality.html`: zoomed crops of the hair top and shoulders on the target colour and on a dark

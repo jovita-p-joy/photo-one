@@ -59,6 +59,12 @@ class Settings(BaseSettings):
     # limit above within minutes. 0 = the production limits in development too.
     dev_upload_rate: int = 200
 
+    # ---- Demo studio mode (engine/studio.py) ----
+    # True: every photo gets studio portrait framing and the studio retouch (strength: engine
+    # config STUDIO_RETOUCH) on white. For DEMOS only: the files are NOT valid for official
+    # documents, and the photo report carries a studio_notice saying so.
+    demo_studio: bool = False
+
     # ---- Jobs / worker ----
     job_max_attempts: int = 3
     job_timeout_s: int = 180
