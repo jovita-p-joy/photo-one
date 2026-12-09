@@ -759,3 +759,61 @@ eyes, nose and mouth is, which is why the grid is anchored on the face rather th
 thin. The band comes from each output's own head_height_pct check (exactly what was tested);
 fractions keep the overlay right at any display size. Previews made before this keep the old
 look; old orders have no guides and the toggle is hidden.
+
+## 2026-12-06 — Edges without halo; edge quality as a metric
+**What:** Background edges: the halo rule also acts on mid-grey walls (contrast gate); the model's
+alpha ramp is sharpened where the photo is flat; see-through pockets in the hair zone are closed;
+the shoulders get a closed, smoothed outline with a narrow soft edge (no hair refinement there);
+old-wall pixels in the hair are recoloured and edge brightness is capped at the brightest nearby
+person pixel. `engine/edge_quality.py` counts halo pixels (on the target colour and on a dark
+probe colour), hole pixels at the hair top and old-wall pixels. The accuracy report shows these
+per photo and in total; `scripts/quality_gallery.py` builds `eval/quality.html` (before / isnet /
+8-bit BiRefNet side by side, same zoom boxes).
+**Why:** "Grey patches" and a light rim at the hair top were the main visible flaws. A light glow
+cannot be seen on white, hence the dark probe. The score is a **metric, not a check**: it must
+never fail a customer's photo, only compare engine versions. It imports only helpers that also
+existed before the fixes, so it can score the old engine (a git worktree) the same way.
+
+## 2026-12-06 — Final files re-made with 8-bit BiRefNet after payment
+**What:** Checks and watermarked previews keep the fast model (isnet, ~2 s). After payment (or an
+admin approval) a `render_final` job re-makes the final files with `FINAL_BG_MODEL` (default
+`birefnet-portrait-int8`: BiRefNet with MatMul weights quantised to int8 by
+`scripts/quantize_model.py`, run with ONNX Runtime's memory arena off). Its own timeout (600 s)
+and queue lock. Any model failure (error, out of memory, timeout, result not deliverable) or the
+job running out of attempts releases the preview-model files; the reason goes in `jobs.result`.
+Meanwhile the order page says "Preparing your final photo".
+**Why:** BiRefNet's hair edges are clearly better but take minutes on a CPU: too slow while the
+customer waits for the check, acceptable once they have paid. BiRefNet's peak memory is several
+GB, so on an 8 GB laptop it runs with the arena off (each buffer freed after its layer) and with
+int8 weights. A paid customer must always get files, so the fallback is the files they already
+saw in the preview.
+
+## 2026-12-07 — Worker start-up recovery for stuck paid orders
+**What:** When the worker starts, `recover_stuck_finals()` finds orders that are paid, not
+released, and have no `render_final` job queued or processing for their latest upload. If none
+failed (and a final model is set) it queues a fresh one; otherwise it releases the preview-model
+files. Each order row is locked (`FOR UPDATE`) while deciding.
+**Why:** The disk filled up during the quality round: a job can be marked failed and then the
+release that should follow (`_on_final_failed`) fail too, leaving the customer on "Preparing"
+forever with nothing in the queue. A processing job whose worker died is NOT touched: the queue
+already retakes it when its lock expires. Only one fresh try, because a model that failed every
+attempt will not do better now; the customer gets the files they saw in the preview.
+The row lock makes two workers starting together handle each order once.
+
+## 2026-12-07 — e2e runs use the fast final model
+**What:** `backend/scripts/e2e_stack.ps1` starts the API and the worker with
+`FINAL_BG_MODEL=isnet-general-use`; the happy and admin specs wait for "Ready to download" with
+`waitForReady` (up to 4 min), and the per-test timeout is 7 min.
+**Why:** The specs test the flow, not the model. With the 8-bit BiRefNet final the order spends
+2-3 min on "Preparing your final photo" and the old 15 s expectation timed out. Both processes
+need the setting: the API decides at payment whether to queue `render_final`, the worker picks
+its model. The longer wait keeps the specs passing (slowly) against a normally started stack.
+
+## 2026-12-07 — Models stay inside the project; no user-folder caches
+**What:** The ONNX and MediaPipe models live in `backend/engine/models/` (gitignored, downloaded by
+`scripts/download_models.py`) and are loaded by path from `engine/config.py`; `U2NET_HOME` and
+rembg's `~/.u2net` cache are not used. Playwright's browsers live in
+`F:\photo-one-models\ms-playwright` (`PLAYWRIGHT_BROWSERS_PATH`).
+**Why:** After the move from C: to F: (C: full), none of the project's ~2.2 GB of models was in
+the user folder: we never installed the rembg package (it clashes with opencv-contrib, see
+above), so nothing was ever cached there. Keeping the models in the project means they move with it.

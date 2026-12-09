@@ -38,6 +38,10 @@ python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
+Short on space on C:? `pip install --no-cache-dir -r requirements.txt` keeps pip's download
+cache (several hundred MB, in your user folder) off C:. The models are not in a user cache:
+`scripts\download_models.py` puts them in `engine\models\` (gitignored), inside the project.
+
 ## 3. Configure `.env`
 
 ```powershell
@@ -84,6 +88,17 @@ python -m app.worker
 The worker does not reload on code changes: restart it after pulling new code.
 One worker per job type is possible too: `python -m app.worker --only send_email`.
 
+After payment the final files are made again with the best background model
+(`FINAL_BG_MODEL`, default 8-bit BiRefNet, ~2-3 min on a laptop CPU): a `render_final` job.
+Run a second worker for it so photo checks never wait behind it:
+`python -m app.worker --only render_final`. `FINAL_BG_MODEL=isnet-general-use` makes it take
+seconds (used by the e2e tests); `FINAL_BG_MODEL=` (empty) releases the preview-model files
+at payment. Set it the same for the API and the worker.
+
+At start-up the worker looks for paid orders stuck on "Preparing your final photo" with no
+job left to finish them (e.g. after a crash or a full disk) and logs
+`order ... was paid but stuck waiting for its final files: requeued | released`.
+
 Check the API: `Invoke-RestMethod http://127.0.0.1:8000/health` should show `status : ok` and
 `database : ok`. Interactive API docs: http://127.0.0.1:8000/docs
 
@@ -106,7 +121,8 @@ signed webhook, exactly like the real provider will. Or let the script click Pay
 .\scripts\try_upload.ps1 -Photo tests\fixtures\face_front.jpg -Pay
 ```
 
-After payment a **pass** photo is released at once (finals saved to `storage\try\final_*`).
+After payment a **pass** photo is released as soon as the worker's `render_final` job has made
+the final files (section 5; finals saved to `storage\try\final_*`).
 A **warn** photo waits in the admin review queue (section 7): approve it, then list the files.
 A **fail** photo cannot be paid for: checkout answers with the messages to fix.
 Other documents: `-Country GB -Document gb-passport` (slugs: `GET /api/countries`).
@@ -158,6 +174,22 @@ Sending goes through the jobs queue, so a failed send is retried (3 attempts).
 Links in emails point to the frontend: `/orders/{id}` (retake, order received) and
 `/verify-email?token=...` (the page should POST the token to `/api/auth/verify-email`).
 The "ready to download" link points to this API: `/api/orders/{id}/download?exp&sig`.
+
+## 10. Quality reports (real photos, gitignored)
+
+```powershell
+python scripts\accuracy_report.py      # -> eval\report.html: verdicts vs eval\labels.csv, plus edge quality
+python scripts\edge_debug.py --tag after                                  # background edges, isnet
+python scripts\edge_debug.py --tag after --models birefnet-portrait-int8  # same, final model (~2 min/photo)
+python scripts\quality_gallery.py      # -> eval\quality.html: before / isnet / 8-bit BiRefNet side by side
+```
+
+`report.html`: the goal is **0 good photos rejected**. Its edge-quality column (halo / holes /
+old-wall pixels, `engine\edge_quality.py`) is a metric only: no verdict depends on it.
+`quality.html`: zoomed crops of the hair top and shoulders on the target colour and on a dark
+probe colour (a light glow is invisible on white). The "before" column comes from an
+`edge_debug.py --tag before` run made on the commit before the edge fixes (kept in
+`eval\edge_debug\before\`). Everything under `eval\` that shows a face is gitignored.
 
 ## API overview
 
