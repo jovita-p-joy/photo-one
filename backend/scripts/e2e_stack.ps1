@@ -4,8 +4,9 @@
 #   .\scripts\e2e_stack.ps1                 then, in frontend\:  npm run e2e
 #   .\scripts\e2e_stack.ps1 -FinalModel ""  (no final render: files released at payment)
 #
-# Both run with FINAL_BG_MODEL=isnet-general-use (the fast preview model) instead of the
-# default 8-bit BiRefNet, so "Preparing your final photo" lasts seconds, not 2-3 minutes.
+# Both run with FINAL_BG_MODEL=isnet-general-use (the fast preview model), so the tests go
+# through the render_final path that a server with FINAL_BG_MODEL=birefnet-portrait-int8 uses,
+# but "Preparing your final photo" lasts seconds, not 2-3 minutes.
 # Both processes need it: the API decides at payment whether to queue a render_final job,
 # the worker decides which model that job uses. Close the two windows to stop them.
 param(

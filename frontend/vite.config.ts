@@ -51,12 +51,15 @@ export default defineConfig(({mode}) => {
   // per-IP rate limits see the real phone/laptop address, not the proxy's.
   const target = {target: API, xfwd: true};
   const proxy = {'/api': target, '/mock-pay': target};
+  // Vite answers only requests for hosts it knows (DNS-rebinding guard). The demo tunnel
+  // (backend\scripts\demo_up.ps1) arrives as <random>.trycloudflare.com.
+  const allowedHosts = ['.trycloudflare.com'];
   return {
     // Absolute base: pages at nested paths (/orders/abc) must still find /assets/... .
     base: '/',
     plugins: [prettyRoutes(), react(), tailwindcss(), phone && basicSsl()],
-    server: {proxy},
-    preview: {proxy},
+    server: {proxy, allowedHosts},
+    preview: {proxy, allowedHosts},
     build: {
       // Frame sequence and media live in public/ and are served as-is.
       target: 'es2020',
