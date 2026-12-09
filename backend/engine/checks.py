@@ -425,10 +425,38 @@ def classify_colour(lab: tuple[float, float, float]) -> list[str]:
     return out
 
 
-def background_message(accepted: list[str]) -> str:
+# Why the background check failed (documents where edits are NOT allowed): one sentence each.
+BACKGROUND_PROBLEMS = {
+    "too_little": "We can hardly see the wall behind you: step back from the camera.",
+    "texture": "There are objects, a pattern or edges behind you.",
+    "uneven": "The wall behind you has a shadow or uneven light.",
+    "colour": "The wall behind you is not the right colour.",
+}
+
+
+def wall_wanted(accepted: list[str]) -> str:
     if set(accepted) <= {"white", "off_white"}:
-        return "Please retake against a plain white wall."
-    return "Please retake against a plain, evenly lit, light-coloured wall (white, cream or light grey)."
+        return "a plain white wall"
+    return "a plain light-coloured wall (white, cream or light grey)"
+
+
+def background_message(accepted: list[str], problems: list[str] | None = None) -> str:
+    """Retake message for a document whose rules do not allow edits: we may only crop and
+    resize, so the customer must know the wall cannot be fixed afterwards, what is wrong with
+    it, and what to stand in front of."""
+    found = " ".join(BACKGROUND_PROBLEMS[p] for p in (problems or []) if p in BACKGROUND_PROBLEMS)
+    return (f"For this document we can't change or remove the background: the rules only allow "
+            f"cropping. {found + ' ' if found else ''}"
+            f"Please retake in front of {wall_wanted(accepted)}, evenly lit, with nothing else behind you.")
+
+
+def background_notice(edits_allowed: bool, has_target: bool, accepted: list[str]) -> str | None:
+    """Shown BEFORE the photo (API: GET /api/documents/{slug}): None when we replace the
+    background, otherwise what the customer must stand in front of."""
+    if edits_allowed and has_target:
+        return None
+    return (f"The background can't be changed for this document: take the photo in front of "
+            f"{wall_wanted(accepted)}, evenly lit, with nothing else behind you.")
 
 
 def check_background(image: np.ndarray, alpha: np.ndarray, box: tuple[int, int, int, int],
@@ -446,7 +474,6 @@ def check_background(image: np.ndarray, alpha: np.ndarray, box: tuple[int, int, 
     - colour: the median colour is in one of the document's accepted families.
     Analysed at BG_ANALYSIS_MAX_SIDE px: the measures are about large areas, not pixels.
     """
-    msg = background_message(accepted)
     h, w = image.shape[:2]
     x0, y0, x1, y1 = max(0, box[0]), max(0, box[1]), min(w, box[2]), min(h, box[3])
     if bottom_y is not None:
@@ -467,7 +494,8 @@ def check_background(image: np.ndarray, alpha: np.ndarray, box: tuple[int, int, 
     threshold = {"texture_max": t["bg_texture_max"], "range_max": t["bg_range_max"], "accepted": accepted}
     if frac < t["bg_min_frac"]:
         # Hardly any background visible (the person fills the frame): cannot judge it.
-        return Check("background", "fail", {"background_frac": _r(frac), "region": region}, threshold, msg)
+        return Check("background", "fail", {"background_frac": _r(frac), "region": region}, threshold,
+                     background_message(accepted, ["too_little"]))
 
     y = luma(img).astype(np.float32)
     # Average luma of background pixels only around each pixel (normalised blur), so the
@@ -485,11 +513,13 @@ def check_background(image: np.ndarray, alpha: np.ndarray, box: tuple[int, int, 
     median = tuple(float(v) for v in np.median(lab, axis=0))
     families = classify_colour(median)
     colour_ok = any(f in accepted for f in families)
-    level: Level = "pass" if (texture <= t["bg_texture_max"] and spread <= t["bg_range_max"] and colour_ok) else "fail"
+    problems = [p for p, bad in (("texture", texture > t["bg_texture_max"]),
+                                 ("uneven", spread > t["bg_range_max"]), ("colour", not colour_ok)) if bad]
+    level: Level = "fail" if problems else "pass"
     value = {"texture": _r(texture, 2), "range": _r(spread, 1),
              "lab": [_r(v, 1) for v in median], "families": families, "background_frac": _r(frac),
              "region": region}
-    return Check("background", level, value, threshold, "" if level == "pass" else msg)
+    return Check("background", level, value, threshold, background_message(accepted, problems) if problems else "")
 
 
 def colour_name(hex_colour: str) -> str:

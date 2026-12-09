@@ -918,3 +918,24 @@ from empty (refuses unless ENVIRONMENT=development and the database is local).
 **Why:** a client can try it on their own phone with no hosting set up; HTTPS lets the phone
 camera work. The site is public while it runs (payments are the mock provider), so it is only
 started by hand.
+
+## 2026-12-09 — Phone test: tighter India crop relaxed, BiRefNet final again, gentler sharpening, no-edit wall message
+**What:**
+- `in-passport` head height 80-85% -> **70-80%** (PROVISIONAL, `to_confirm` note). The crop aims
+  at the middle (75%).
+- `FINAL_BG_MODEL` default back to `birefnet-portrait-int8` (supersedes "Final model per
+  machine" above). Previews and checks stay isnet; if the BiRefNet render fails (error, out of
+  memory, timeout) the isnet files are released, as before. `FINAL_BG_MODEL=` turns it off.
+- Studio-finish sharpening 0.35 / sigma 0.8 px / threshold 2 -> **0.10 / 0.6 px / 4**.
+- Documents where edits are not allowed (CA, GB, US): the background check's message says the
+  background can't be changed for this document, names what is wrong (too little wall
+  visible, objects / pattern, shadow / uneven light, wrong colour) and asks for a plain light
+  wall. `GET /api/documents/{slug}` returns `background_notice` with the same point, so the site
+  can say it before the photo; `null` where we replace the background.
+**Why:** on a real phone photo 80-85% cut the hair at the sides and showed no shoulders;
+the consulate's "face covering 80-85% of the frame" probably does not mean head height, and
+Photo One has not answered yet. Memory is free after the reboot and BiRefNet is clearly better
+on the phone photo (holes 0 vs 259, old-wall pixels 72 vs 265). Phone JPEGs are already
+sharpened by the camera, so our sharpening made hair and skin crunchy; now it only restores
+what the downscale softened. A customer whose wall is wrong for a no-edit document must know
+we cannot fix it afterwards, or they keep retaking with the same wall.

@@ -69,8 +69,8 @@ class Settings(BaseSettings):
     worker_poll_s: float = 1.0
     # Final files (after payment / admin approval) are re-made with this background model
     # by a render_final job; empty = no final render, the files made with the preview model
-    # (engine BG_MODEL) are released at once. Default: engine/config.py FINAL_BG_MODEL ("":
-    # isnet files released at once; set birefnet-portrait-int8 on a server with more RAM).
+    # (engine BG_MODEL) are released at once. Default: engine/config.py FINAL_BG_MODEL (the 8-bit
+    # BiRefNet; if it fails the isnet files are released, see app/worker.py render_final).
     final_bg_model: str = engine_config.FINAL_BG_MODEL
     # The final render is slow (8-bit BiRefNet ~1.5-2 min on a laptop CPU, plus ~40 s to load):
     # its own timeout, so the photo-check timeout above stays short. On timeout or any error

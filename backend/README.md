@@ -102,10 +102,10 @@ python -m app.worker
 The worker does not reload on code changes: restart it after pulling new code.
 One worker per job type is possible too: `python -m app.worker --only send_email`.
 
-By default the files made with the fast model (isnet) are the final files: released at
-payment (or admin approval). On a server with more RAM, `FINAL_BG_MODEL=birefnet-portrait-int8`
-makes them again after payment with the best background model (~1-2 min on a CPU, several GB
-of RAM): a `render_final` job. Run a second worker for it so photo checks never wait behind it:
+Previews and checks use the fast model (isnet). After payment (or admin approval) a
+`render_final` job makes the final files again with the 8-bit BiRefNet (~1-2 min on a CPU, a
+few GB of RAM); if that fails (error, out of memory, timeout) the isnet files are released
+instead. `FINAL_BG_MODEL=` (empty) skips the re-render: the isnet files are final. Run a second worker for it so photo checks never wait behind it:
 `python -m app.worker --only render_final`. `FINAL_BG_MODEL=isnet-general-use` runs that same
 job path in seconds (used by the e2e tests). Set it the same for the API and the worker.
 

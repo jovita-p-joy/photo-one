@@ -9,7 +9,7 @@
       "edits_allowed": true,
       "outfit_change_allowed": false,
       "background": { "target": "#FFFFFF", "accepted": ["white"] },
-      "head": { "top": "hair", "height_pct": [80.0, 85.0], "height_mm": null, "allow_hair_crop": false },
+      "head": { "top": "hair", "height_pct": [70.0, 80.0], "height_mm": null, "allow_hair_crop": false },
       "expression": { "smile_allowed": false, "teeth_visible": false, "mouth_closed": true },
       "glasses": "not_allowed",
       "head_covering": "religious_or_medical",
@@ -33,7 +33,7 @@
         { "title": "Requirement of Photograph for Indian Passport (consulate guidance, 2021) — children's rules, old digital limits", "url": "https://cgihambantota.gov.in/content/1625743128Photograph Guidance for Applicants.pdf", "checked": "2026-12-01" }
       ],
       "to_confirm": [
-        "'Face covering 80-85% of the frame' — confirm whether this means head height (chin to top of hair) as % of photo height. Older rule was 25-35 mm (49-69%).",
+        "Head height PROVISIONAL at 70-80% (chin to top of hair, as % of photo height): head and top of the shoulders visible. The consulate text says 'face covering 80-85% of the frame'; read as head height that crops the hair at the sides and leaves no shoulders (real phone test, 2026-12-09). Ask Photo One which reading they use. Older rule was 25-35 mm (49-69%).",
         "Do customers need the print, the 630x810 digital file, or both?",
         "Digital file-size limit under the new rule (old rule: 20-100 KB)."
       ]

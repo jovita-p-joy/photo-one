@@ -63,10 +63,10 @@ BG_MODELS = {
 # Model used for the FINAL (paid) files, made after payment by the worker's render_final job.
 # Previews and checks keep BG_MODEL (fast). If this model fails (error, out of memory, timeout)
 # the final files fall back to the BG_MODEL ones. The API setting FINAL_BG_MODEL overrides it.
-# Default "" = no re-render: the BG_MODEL (isnet) files are the final files, released at
-# payment. That suits an 8 GB laptop. On a server with more RAM set
-# FINAL_BG_MODEL=birefnet-portrait-int8 (cleaner edges, ~1-2 min per photo on a CPU).
-FINAL_BG_MODEL = ""
+# Default: the 8-bit BiRefNet (cleaner hair and shoulders, ~1-2 min per photo on a CPU, a few
+# GB of RAM). FINAL_BG_MODEL="" (empty) = no re-render: the isnet files are final, released
+# at payment, for a machine short of memory.
+FINAL_BG_MODEL = "birefnet-portrait-int8"
 
 # ONNX Runtime keeps a memory pool ("arena") of every buffer it ever needed; BiRefNet's peak
 # is several GB, so on an 8 GB machine the pool itself runs out. These models run with the
@@ -286,9 +286,12 @@ FINISH_WRAP_WIDTH_FACE = 0.012
 # Sharpening AFTER the resize to the output size (unsharp mask on brightness only), output px.
 # Not within FINISH_SHARPEN_EDGE_GUARD_PX of the outline (no dark/light rim on the background);
 # differences below FINISH_SHARPEN_THRESHOLD (0-255) are left alone (no sharpened noise).
-FINISH_SHARPEN_SIGMA_PX = 0.8
-FINISH_SHARPEN_AMOUNT = 0.35
-FINISH_SHARPEN_THRESHOLD = 2.0
+# Deliberately faint: phone cameras already sharpen their JPEGs, and 0.35 / 0.8 px / 2 made hair
+# and skin look crunchy on a real phone photo (2026-12-09). This only restores what the
+# downscale softened.
+FINISH_SHARPEN_SIGMA_PX = 0.6
+FINISH_SHARPEN_AMOUNT = 0.10
+FINISH_SHARPEN_THRESHOLD = 4.0
 FINISH_SHARPEN_EDGE_GUARD_PX = 2
 # After the resize, output pixels whose (resized) alpha is below this are set to exactly the
 # target colour: pure white stays 255,255,255 (resampling ringing cannot tint it).

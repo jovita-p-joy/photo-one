@@ -218,6 +218,13 @@ def test_api_document(client):
     assert doc["head"]["height_pct"] == [44.3, 51.4]
     assert doc["outputs"][0]["width_mm"] == 50
     assert doc["outfit_change_allowed"] is False
+    # Edits not allowed: the customer is told before the photo that the wall must be right.
+    assert doc["background_notice"].startswith("The background can't be changed for this document")
+    assert "plain light-coloured wall" in doc["background_notice"]       # CA: white or light
+
+
+def test_api_document_with_background_replaced_has_no_notice(client):
+    assert client.get("/api/documents/in-passport").json()["background_notice"] is None
 
 
 def test_api_unknown_document_is_404(client):

@@ -27,7 +27,7 @@ export const COUNTRIES: Country[] = [
   {
     code: 'IN',
     name: 'India',
-    docs: [{slug: 'in-passport', name: 'Indian passport', size: '51 × 51 mm + digital 630 × 810 px', background: 'White', note: 'No glasses · face fills most of the frame', rules: ['Face fills 80–85% of the frame', 'Plain white background', 'No glasses', 'Eyes open, neutral face, mouth closed', 'Religious head covering OK if full face shows', 'Digital: 630 × 810 px JPEG']}],
+    docs: [{slug: 'in-passport', name: 'Indian passport', size: '51 × 51 mm + digital 630 × 810 px', background: 'White', note: 'No glasses · head and top of shoulders', rules: ['Head fills 70–80% of the photo height', 'Plain white background', 'No glasses', 'Eyes open, neutral face, mouth closed', 'Religious head covering OK if full face shows', 'Digital: 630 × 810 px JPEG']}],
   },
   {
     code: 'US',

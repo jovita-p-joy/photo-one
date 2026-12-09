@@ -156,7 +156,10 @@ def test_background_gradient_fails():
     img[bg] = (img * ramp).astype(np.uint8)[bg]
     c = checks.check_background(img, alpha, BOX, ["white", "off_white"], T)
     assert c.level == "fail" and c.value["range"] > T["bg_range_max"]
-    assert c.message == "Please retake against a plain white wall."
+    # Says the background cannot be fixed for this document, what is wrong, and what to do.
+    assert c.message.startswith("For this document we can't change or remove the background")
+    assert "shadow or uneven light" in c.message and "plain white wall" in c.message
+    assert "objects" not in c.message
 
 
 def test_background_pattern_fails():
@@ -270,7 +273,8 @@ def test_failed_photo_still_makes_files_marked_preview(fx):
 
     r = process_document(fx.analysis, RULES["us-passport"], debug=True)
     bg = next(c for c in r.quality if c.id == "background")
-    assert bg.level == "fail" and bg.message == "Please retake against a plain white wall."
+    assert bg.level == "fail" and "can't change or remove the background" in bg.message
+    assert "plain white wall" in bg.message
     assert r.verdict == "fail" and r.status == "preview" and not r.ok
     assert r.files and r.verified                     # the files themselves are correct
     assert r.report()["status"] == "preview"
@@ -562,7 +566,7 @@ def test_cli_check_prints_a_table(fx, monkeypatch, capsys, tmp_path):
     text = capsys.readouterr().out
     assert "eyes_open" in text and "verdict:" in text and out.exists()
     assert main(["check", str(FIXTURE), "--doc", "us-passport"]) == 1      # background fails
-    assert "Please retake against a plain white wall." in capsys.readouterr().out
+    assert "can't change or remove the background" in capsys.readouterr().out
 
 
 @needs_photo
