@@ -181,8 +181,12 @@ The "ready to download" link points to this API: `/api/orders/{id}/download?exp&
 python scripts\accuracy_report.py      # -> eval\report.html: verdicts vs eval\labels.csv, plus edge quality
 python scripts\edge_debug.py --tag after                                  # background edges, isnet
 python scripts\edge_debug.py --tag after --models birefnet-portrait-int8  # same, final model (~2 min/photo)
-python scripts\quality_gallery.py      # -> eval\quality.html: before / isnet / 8-bit BiRefNet side by side
+python scripts\finish_debug.py         # studio finish before / after (reuses the masks above, no model run)
+python scripts\quality_gallery.py      # -> eval\quality.html: before / isnet / 8-bit BiRefNet + finish columns
 ```
+
+The studio finish (`engine\finish.py`, settings `FINISH_*` in `engine\config.py`) runs only for
+documents that allow edits (AE, EU, IN). `FINISH_ENABLED = False` turns it off.
 
 `report.html`: the goal is **0 good photos rejected**. Its edge-quality column (halo / holes /
 old-wall pixels, `engine\edge_quality.py`) is a metric only: no verdict depends on it.

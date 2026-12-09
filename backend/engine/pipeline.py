@@ -31,6 +31,7 @@ from engine.checks import Check, all_passed, run_checks, verdict
 from engine.crop import CropFailure, CropPlan, apply_crop, compute_crop
 from engine.export import FileSizeError, Rendered, byte_limits, render_output, render_uncropped
 from engine.face import FaceMeasurement, measure_face, refine_face
+from engine.finish import finish_source, sharpen_output
 from engine.head import HeadTop, crown_point, hair_top, measure_head_top
 from engine.image_io import load_image
 from engine.rules import Document, Output, load_rules
@@ -101,6 +102,7 @@ class ProcessResult:
     quality: list[Check] = field(default_factory=list)
     verdict: str = "fail"
     status: str = "none"
+    finish: dict | None = None                     # studio finish report (edits_allowed documents)
 
     @property
     def files(self):
@@ -138,6 +140,7 @@ class ProcessResult:
             "files": [f.to_dict() for f in self.files],
             "outputs": [r.to_dict() for r in self.reports],
             "sheet": self.sheet.to_dict() if self.sheet else None,
+            "finish": self.finish,
         }
 
 
@@ -295,16 +298,27 @@ def head_side_touch(alpha_out: np.ndarray, top_y: float, eye_y: float, chin_y: f
 # ------------------------------------------------------------------ per document
 
 
-def source_for(analysis: Analysis, document: Document) -> tuple[np.ndarray, tuple[int, int, int]]:
-    """The pixels the outputs are cut from, and the colour used for padding.
+def finishing(document: Document) -> bool:
+    """The studio finish (engine/finish.py) runs only where the rules allow edits and a new
+    background is put in: never on CA / GB / US photos, which must stay as taken."""
+    return config.FINISH_ENABLED and document.edits_allowed and bool(document.background.target)
 
-    edits_allowed: the person composited onto background.target.
+
+def source_for(analysis: Analysis, document: Document) -> tuple[np.ndarray, tuple[int, int, int], dict | None]:
+    """The pixels the outputs are cut from, the colour used for padding, and the studio
+    finish report (None when there is no finish).
+
+    edits_allowed: the person composited onto background.target (with the studio finish).
     not allowed: the original photo, untouched (padding never happens: crop refuses).
     """
     if document.edits_allowed and document.background.target:
         target = document.background.target
-        return composite(analysis.image, analysis.bg.alpha, analysis.foreground, target), parse_hex(target)
-    return analysis.image, (0, 0, 0)
+        if finishing(document):
+            src, rep = finish_source(analysis.image, analysis.bg.alpha, analysis.foreground,
+                                     analysis.face.face, analysis.bg.crop_box, target)
+            return src, parse_hex(target), rep.to_dict()
+        return composite(analysis.image, analysis.bg.alpha, analysis.foreground, target), parse_hex(target), None
+    return analysis.image, (0, 0, 0), None
 
 
 def _finish(result: ProcessResult, analysis: Analysis, document: Document, plans: list[CropPlan],
@@ -360,7 +374,7 @@ def process_document(analysis: Analysis, document: Document, debug: bool = False
         result.failures.append(Check.from_bool("face_found", False, 0, 1, analysis.face.reason or RETAKE))
         return _finish(result, analysis, document, plans, age_group, debug)
 
-    src, pad_rgb = source_for(analysis, document)
+    src, pad_rgb, result.finish = source_for(analysis, document)
     source_size = (src.shape[1], src.shape[0])
     for output in document.outputs:
         alpha_out = None
@@ -374,11 +388,16 @@ def process_document(analysis: Analysis, document: Document, debug: bool = False
                         refused_scales.append(plan.scale)
                     continue
                 plans.append(plan)
-                rendered = render_output(apply_crop(src, plan, pad_rgb), output)
                 # The mask goes through the same crop + resize, so verify can find the hair
-                # top in the output with the output's own landmarks.
+                # top in the output with the output's own landmarks (and the finish knows
+                # where the background is).
                 a = apply_crop(analysis.bg.alpha, plan, 0.0, interpolation=cv2.INTER_LINEAR)
                 alpha_out = cv2.resize(a, plan.out_size, interpolation=cv2.INTER_LINEAR)
+                after = None
+                if result.finish is not None:
+                    # Bind this output's mask now (a lambda would see the loop's last one).
+                    after = (lambda rgb, m=alpha_out: sharpen_output(rgb, m, pad_rgb))
+                rendered = render_output(apply_crop(src, plan, pad_rgb), output, after)
             else:
                 rendered = render_uncropped(src, output)
         except FileSizeError as e:

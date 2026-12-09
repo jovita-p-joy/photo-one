@@ -817,3 +817,39 @@ rembg's `~/.u2net` cache are not used. Playwright's browsers live in
 **Why:** After the move from C: to F: (C: full), none of the project's ~2.2 GB of models was in
 the user folder: we never installed the rembg package (it clashes with opencv-contrib, see
 above), so nothing was ever cached there. Keeping the models in the project means they move with it.
+
+## 2026-12-09 — 8-bit BiRefNet vs isnet on the edge examples
+**What:** `edge_debug.py --models birefnet-portrait-int8` on the five examples (8.7 min in all,
+60-125 s of model time per photo). Both models: 0 halo pixels on white and on the dark probe.
+BiRefNet keeps the whole person on every photo; isnet drops both arms (tilted_smile), the left
+arm (the real upload), cuts a notch into a shoulder (perfect) and keeps a flap of wall beside
+the hair (the real upload). BiRefNet's hair outline follows the real hair; isnet's is a smooth
+dome or a ragged fringe. The 8-bit BiRefNet stays the final model.
+**Why it matters for the metric:** the edge score did not see any of the big differences (it
+looks at the edge band only), and counted see-through between real hair strands at BiRefNet's
+rim as "holes" (classroom 221 vs isnet 77). The gallery now says so; judge it by the pictures.
+
+## 2026-12-09 — Studio finish for documents that allow edits
+**What:** `engine/finish.py`, only where the rules allow edits and set a background target
+(AE, EU, IN; never CA / GB / US). At source resolution on the person's colours: white balance
+from the old wall (used only when it is light and nearly grey; half the cast removed, each
+channel within ±8 %), an exposure lift from the person's brightest 1 % (never darker, at most
++25 %), a skin-tone guard (the face may change at most 5 L* / 3 a*b*; a larger change scales the
+whole tone step down), colour-noise reduction (bilateral blur of Cr/Cb only), grain matched to
+the face's measured noise in the edge band, a light wrap of the new background on the outer
+edge (not the face), and edge softening to the photo's own sharpness (re-blur gradient ratio)
+inside the band where edge colours were estimated. After the resize: an unsharp mask on
+brightness, not within 2 px of the outline, then every pixel whose resized mask is < 0.01 is set
+to exactly the target colour. All numbers are `FINISH_*` in `engine/config.py`; the engine
+report gets a `finish` block with what was measured and done.
+**Why:** customers compare with studio photos. Background colours stay rule data (white for
+AE / IN, #EBEBEB only for the EU, which accepts light grey); print DPI already comes from each
+output's `dpi`. Tone is referenced on the wall and the person's highlights, not on skin, so dark
+skin is not "corrected" towards light skin; the guard is a hard limit on top. Sharpening must
+come after the resize (the resize would undo it) and must not touch the outline (a rim on
+white). Nothing moves pixels geometrically: no reshaping. Quality checks read the original
+photo, so the finish cannot change a verdict except through verify (re-measured from the file);
+on the five examples, for both models and both documents, every verdict was unchanged. Edge
+softening measured 0 on all five: their masks are already as soft as the photos; it acts only
+when a mask is crisper than a soft (e.g. webcam) photo. Fixed grain seed: the same photo always
+gives the same file.

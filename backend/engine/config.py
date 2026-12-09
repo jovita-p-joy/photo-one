@@ -173,6 +173,74 @@ EDGE_Q_OPAQUE = 0.95
 EDGE_Q_GREY_BG_DIST = 0.08
 EDGE_Q_GREY_FG_DIST = 0.15
 
+# ---- Studio finish (engine/finish.py) ---------------------------------------
+# Only for documents with edits_allowed and a background.target (AE, EU, IN): the person is
+# already being composited onto a new background there. CA / GB / US photos are never touched.
+# Nothing here reshapes the face or body; every step is a colour or edge-softness change.
+# PROVISIONAL: tuned by eye on eval\quality.html (finish columns), not yet on a large set.
+FINISH_ENABLED = True
+# Tone: the old wall (pixels the model called background) is the reference, like a grey card.
+# It is used only when it is light and nearly neutral: a coloured wall says nothing about the
+# light. Wall = alpha below FINISH_WALL_MAX_ALPHA and at least FINISH_WALL_GAP_FACE face
+# widths from the person (no hair spill); at least FINISH_WALL_MIN_FRAC of the crop box.
+FINISH_WALL_MAX_ALPHA = 0.02
+FINISH_WALL_GAP_FACE = 0.08
+FINISH_WALL_MIN_FRAC = 0.05
+FINISH_WALL_MIN_LUMA = 0.10          # linear light (0.10 = about 0.35 in sRGB): darker = not used
+# Largest channel deviation from the wall's grey, in LINEAR light (casts look ~2.2x bigger
+# there than in sRGB values: a warm-lit white wall, sRGB 215,200,175, is 0.24; a blue wall > 0.5).
+FINISH_WB_MAX_WALL_CAST = 0.30
+FINISH_WB_STRENGTH = 0.5             # share of the wall's cast removed (1 = make the wall grey)
+FINISH_WB_MAX_GAIN = 0.08            # each channel's gain stays within 1 +/- this
+# Exposure: lift (never darken) so the person's FINISH_EXPOSURE_PERCENTILE brightness reaches
+# FINISH_EXPOSURE_TARGET (linear light), by at most FINISH_EXPOSURE_MAX_GAIN (1.25 = +1/3 stop).
+# Based on the person's brightest parts (eye whites, clothes, highlights), not on skin tone.
+FINISH_EXPOSURE_PERCENTILE = 99.0
+FINISH_EXPOSURE_TARGET = 0.80
+FINISH_EXPOSURE_MAX_GAIN = 1.25
+# Skin-tone guard: the face (landmark hull) may change by at most this much on average
+# (CIELAB: L 0-100; a/b colour distance). A larger change scales the whole tone correction
+# down, so a skin tone is never "corrected" towards some other skin tone.
+FINISH_SKIN_MAX_DL = 5.0
+FINISH_SKIN_MAX_DAB = 3.0
+# Colour-noise reduction: edge-preserving (bilateral) blur of the two colour channels only
+# (YCrCb Cr/Cb); brightness detail is not touched. Sigma in source px; colour sigma 0-1 scale.
+FINISH_CHROMA_SIGMA_PX = 2.0
+FINISH_CHROMA_SIGMA_COLOR = 0.04
+# Edge softness: the cut-out edge is softened to match the photo's own sharpness, measured on
+# the face. Blur sigmas are estimated with the re-blur gradient ratio (sigma = r / sqrt(R^2-1)
+# for a Gaussian edge re-blurred by r) on the edge ridges (local gradient maxima) whose
+# strength is in the top (100 - FINISH_EDGE_PERCENTILE) % of the ridges.
+# Extra blur = sqrt(photo^2 - alpha^2), at most FINISH_EDGE_MAX_SIGMA_FACE face widths, and
+# only inside background.colour_band (where edge colours were estimated: no old wall leaks in).
+FINISH_EDGE_REBLUR_SIGMA = 2.0
+FINISH_EDGE_PERCENTILE = 98.0
+FINISH_EDGE_MAX_SIGMA_FACE = 0.004
+# alpha below this after softening becomes exactly 0, so the background stays exactly target.
+FINISH_ALPHA_FLOOR = 0.002
+# Grain: the edge colours were estimated at reduced resolution (smooth) and the new background
+# is flat, so the edge band lacks the photo's grain. The photo's noise is measured on flat
+# face skin (high-pass, robust MAD); the band gets the missing part, sqrt(photo^2 - band^2),
+# as brightness-only noise. Never added to the background. Fixed seed: same photo, same file.
+FINISH_GRAIN_HP_SIGMA = 1.0
+FINISH_GRAIN_MAX_SIGMA = 0.03        # 0-1 scale
+FINISH_GRAIN_SEED = 20261209
+# Light wrap: the new background's colour lightly blended into the person's outer edge, as if
+# the backdrop lit it, so the person sits in the new background instead of on top of it.
+# Weight = STRENGTH * (1 - blurred alpha), blur sigma in face widths. Never inside the face.
+FINISH_WRAP_STRENGTH = 0.15
+FINISH_WRAP_WIDTH_FACE = 0.012
+# Sharpening AFTER the resize to the output size (unsharp mask on brightness only), output px.
+# Not within FINISH_SHARPEN_EDGE_GUARD_PX of the outline (no dark/light rim on the background);
+# differences below FINISH_SHARPEN_THRESHOLD (0-255) are left alone (no sharpened noise).
+FINISH_SHARPEN_SIGMA_PX = 0.8
+FINISH_SHARPEN_AMOUNT = 0.35
+FINISH_SHARPEN_THRESHOLD = 2.0
+FINISH_SHARPEN_EDGE_GUARD_PX = 2
+# After the resize, output pixels whose (resized) alpha is below this are set to exactly the
+# target colour: pure white stays 255,255,255 (resampling ringing cannot tint it).
+FINISH_BG_EXACT_ALPHA = 0.01
+
 # ---- Top of head (engine/head.py) ------------------------------------------
 # hair_top scans a column band of +/- this share of the face width around the face centre...
 HAIR_BAND_HALF_WIDTH = 0.40

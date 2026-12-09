@@ -4,11 +4,13 @@ From backend\ (PowerShell), after edge_debug runs have filled eval\edge_debug\<t
     python scripts\edge_debug.py --tag after                                  (new code, isnet)
     python scripts\edge_debug.py --tag after --models birefnet-portrait-int8  (new code, final model)
     (before: edge_debug.py run with --tag before in a worktree of the commit before the fixes)
+    python scripts\finish_debug.py                                            (studio finish columns)
     python scripts\quality_gallery.py
     start eval\quality.html
 
 One row per example photo; one column per run (before / isnet, after / isnet, after / 8-bit
-BiRefNet). Each column: the head on the target colour, and zoomed crops of the hair top and
+BiRefNet), then two STUDIO FINISH columns (before / after, from scripts\finish_debug.py: the
+real digital output of in-passport (white) and the EU visa (light grey), final model). Each column: the head on the target colour, and zoomed crops of the hair top and
 both shoulders on the target colour AND on a dark probe colour (a light glow is invisible on
 white, so the probe shows it), plus the edge-quality numbers. All columns use the SAME zoom
 boxes (from the first available run), so the crops line up.
@@ -34,6 +36,13 @@ RUNS = [("before", "isnet-general-use", "Before (old edges, isnet)"),
         ("after", "birefnet-portrait-int8", "After: final model (8-bit BiRefNet)")]
 ZOOM_W = 220          # px, width of each zoomed crop (nearest-neighbour, so pixels stay visible)
 HEAD_H = 300          # px, height of the head thumbnail
+FINISH = OUT / "finish"
+FINISH_MODEL = "birefnet-portrait-int8"     # the finish columns show the final (paid) files
+FINISH_DOCS = [("in-passport", "white, in-passport"), ("eu-schengen-visa", "light grey, EU visa")]
+FINISH_NUMBERS = [("wb_used", "white balance used"), ("wb_gains", "WB gains (R, G, B)"),
+                  ("exposure_gain", "exposure gain"), ("skin_guard_scale", "skin guard (1 = full)"),
+                  ("skin_dL", "face change L*"), ("skin_dab", "face change a*b*"),
+                  ("edge_soften_sigma", "edge softened, px"), ("grain_added", "grain added (0-1)")]
 SCORES = [("halo_px", "halo on target"), ("probe_halo_px", "halo on dark probe"),
           ("hole_px", "holes (hair top)"), ("grey_px", "old-wall pixels"), ("strand_px", "fine-hair px kept"),
           ("model_s", "model s")]
@@ -58,6 +67,55 @@ def head_box(alpha: np.ndarray) -> tuple[int, int, int, int]:
     pad = int(0.05 * max(alpha.shape))
     return (max(0, xs.min() - pad), max(0, ys.min() - pad),
             min(alpha.shape[1], xs.max() + pad), min(alpha.shape[0], ys.max() + pad))
+
+
+def finish_boxes(g: dict, img: Image.Image) -> dict[str, list[int]]:
+    """Zoom boxes on a finished output, from its verify guides (output px): face (tone,
+    colour noise), hair top (light wrap, edge softness), left shoulder (sharpening guard)."""
+    d = max(g["chin_y"] - g["eye_y"], 10.0)
+    x, w, h = g["eye_x"], img.width, img.height
+
+    def clamp(x0, y0, x1, y1):
+        return [int(max(0, x0)), int(max(0, y0)), int(min(w, x1)), int(min(h, y1))]
+
+    boxes = {"face": clamp(x - 0.9 * d, g["eye_y"] - 0.35 * d, x + 0.9 * d, g["chin_y"] + 0.1 * d)}
+    if "top_y" in g:
+        boxes["hair_top"] = clamp(x - 0.8 * d, g["top_y"] - 0.25 * d, x + 0.8 * d, g["top_y"] + 0.45 * d)
+    # Shoulder: first non-background pixel from the left, one eye-to-chin below the chin.
+    y = int(min(h - 5, g["chin_y"] + d))
+    row = np.asarray(img.convert("RGB"))[y].astype(int)
+    person = np.flatnonzero(np.abs(row - row[0]).sum(axis=1) > 12)
+    if person.size:
+        sx = person[0]
+        boxes["shoulder"] = clamp(sx - 0.4 * d, y - 0.4 * d, sx + 0.4 * d, y + 0.4 * d)
+    return boxes
+
+
+def finish_cell(photo: str, label: str, data: dict) -> str:
+    """One finish column cell: each document's output, its zooms and (after) the numbers."""
+    entry = data.get(photo, {}).get(FINISH_MODEL, {})
+    parts = []
+    for slug, name in FINISH_DOCS:
+        e = entry.get(slug)
+        before, path = FINISH / f"{photo}__{FINISH_MODEL}__{slug}__before.png", \
+            FINISH / f"{photo}__{FINISH_MODEL}__{slug}__{label}.png"
+        if not e or not path.exists() or not before.exists():
+            parts.append(f"<div class='miss'>{html.escape(name)}: not run</div>")
+            continue
+        img = Image.open(path).convert("RGB")
+        boxes = finish_boxes(e["guides"], Image.open(before))   # same boxes before and after
+        thumb = img.resize((max(1, round(img.width * HEAD_H / img.height)), HEAD_H), Image.LANCZOS)
+        parts.append(f"<div><b>{html.escape(name)}</b> &middot; verdict {e.get('verdict_' + label)}"
+                     f"<img src='{b64(thumb, 'JPEG')}' height='{HEAD_H}' onclick='zoom(this)' alt='output'>"
+                     "<div class='z'>" + "".join(
+                         f"<div>{k.replace('_', ' ')}<img src='{b64(zoom(img, b))}' onclick='zoom(this)' alt='{k}'></div>"
+                         for k, b in boxes.items()) + "</div>")
+        if label == "after" and e.get("finish"):
+            f = e["finish"]
+            parts.append("<table class='s'>" + "".join(
+                f"<tr><td>{lab}</td><td>{html.escape(str(f.get(k)))}</td></tr>" for k, lab in FINISH_NUMBERS) + "</table>")
+        parts.append("</div>")
+    return f"<td>{''.join(parts)}</td>"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -94,7 +152,14 @@ def main(argv: list[str] | None = None) -> int:
            "not see a missing arm, a notch cut into the shoulder or a flap of wall kept beside the hair (isnet "
            "does all three on these photos; 8-bit BiRefNet does none). BiRefNet's higher hole count on some "
            "photos is mostly see-through between real hair strands at the rim.</p>",
-           "<table><tr><th>photo</th>" + "".join(f"<th>{html.escape(r[2])}</th>" for r in RUNS) + "</tr>"]
+           "<p><b>Studio finish</b> (last two columns; documents that allow edits only: AE, EU, IN): gentle "
+           "white balance from the old wall (only a light, nearly grey wall), an exposure lift (never darker), "
+           "a skin-tone guard on the face, colour-noise reduction, matched grain and edge softness, a light "
+           "wrap of the new background on the outer edge and light sharpening after the resize. No reshaping. "
+           "The background stays exactly the rule's colour. Same zoom boxes before and after.</p>",
+           "<table><tr><th>photo</th>" + "".join(f"<th>{html.escape(r[2])}</th>" for r in RUNS)
+           + "<th>Studio finish: before (final model)</th><th>Studio finish: after</th></tr>"]
+    fdata = json.loads((FINISH / "finish.json").read_text()) if (FINISH / "finish.json").exists() else {}
 
     for photo in photos:
         # Same zoom boxes for every column: from the first run that has this photo.
@@ -128,6 +193,7 @@ def main(argv: list[str] | None = None) -> int:
                 rows.append(f"<tr><td>{label}</td><td class='{cls}'>{v}</td></tr>")
             cell.append(f"<table class='s'>{''.join(rows)}</table>")
             out.append(f"<td>{''.join(cell)}</td>")
+        out.append(finish_cell(photo, "before", fdata) + finish_cell(photo, "after", fdata))
         out.append("</tr>")
     out.append("</table></body></html>")
     args.out.write_text("\n".join(out), encoding="utf-8")

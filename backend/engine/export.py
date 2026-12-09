@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import io
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import lru_cache
 
@@ -161,9 +162,14 @@ def output_dpi(output: Output) -> int | None:
     return output.dpi if output.kind == "print" else None
 
 
-def render_output(cut: np.ndarray, output: Output) -> Rendered:
-    """crop: true outputs. `cut` is apply_crop's box (source resolution, output aspect)."""
+def render_output(cut: np.ndarray, output: Output,
+                  after_resize: Callable[[np.ndarray], np.ndarray] | None = None) -> Rendered:
+    """crop: true outputs. `cut` is apply_crop's box (source resolution, output aspect).
+    after_resize: optional step on the exact-size pixels before encoding (the studio
+    finish's sharpening: sharpening must come after the resize, or the resize undoes it)."""
     rgb = resize_lanczos(cut, output.pixel_size())
+    if after_resize is not None:
+        rgb = after_resize(rgb)
     return Rendered(output.id, rgb, _encode_all(rgb, output, output_dpi(output)))
 
 
