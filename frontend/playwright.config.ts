@@ -13,7 +13,9 @@ export const FAKE_CAMERA = resolve(HERE, 'e2e/.fixtures/face.y4m');
 export default defineConfig({
   testDir: './e2e',
   globalSetup: './e2e/global-setup.ts',
-  timeout: 180_000, // the worker checks a photo in a few seconds, but the first one loads models
+  // Per test. The worker checks a photo in seconds (the first one also loads the models), and
+  // the happy/admin tests then wait for the final files (helpers.ts FINAL_READY_TIMEOUT).
+  timeout: 420_000,
   expect: {timeout: 15_000},
   workers: 1, // the API rate-limits uploads per IP; one test at a time stays well under it
   reporter: [['list']],

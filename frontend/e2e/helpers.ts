@@ -28,6 +28,19 @@ export async function waitForCheckPage(page: Page) {
 }
 
 /**
+ * After payment / approval: wait for "Ready to download". In between, the worker re-makes the
+ * final files (render_final job) while the page shows "Preparing your final photo" and polls by
+ * itself. Run the API and worker with FINAL_BG_MODEL=isnet-general-use for e2e
+ * (backend\scripts\e2e_stack.ps1): that takes seconds; the default 8-bit BiRefNet takes 2-3 min
+ * on a laptop, so the wait below is generous either way.
+ */
+export const FINAL_READY_TIMEOUT = 240_000;
+
+export async function waitForReady(page: Page) {
+  await expect(page.getByTestId('order-status')).toHaveText('Ready to download', {timeout: FINAL_READY_TIMEOUT});
+}
+
+/**
  * An admin session for API calls: logs in and returns the cookie header.
  * The session cookie is Secure; over plain http://localhost a non-browser client won't send it
  * back by itself, so it is copied into the header by hand.

@@ -18,7 +18,7 @@ export default async function globalSetup() {
   // 1. The API itself (the dev server is started by Playwright; its proxy needs the API).
   const health = await fetch('http://localhost:8000/health').catch(() => null);
   if (!health?.ok) {
-    throw new Error('The API is not running on http://localhost:8000. Start it (cd backend; uvicorn app.main:app --reload) and the worker (python -m app.worker), then run the tests again.');
+    throw new Error('The API is not running on http://localhost:8000. Start the API and worker with the fast final model (cd backend; .\\scripts\\e2e_stack.ps1), then run the tests again.');
   }
 
   // 2. The test photo -> fake camera video (only when the photo is newer).

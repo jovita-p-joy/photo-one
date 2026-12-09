@@ -62,11 +62,19 @@ account; make one (or turn an existing account into one) in the backend folder:
 Sections are in the URL (`/admin#/orders?status=paid`), so they can be bookmarked and shared.
 
 ## End-to-end tests
-API and worker running as above (the tests start Vite themselves), then:
+Start the API and worker with the fast final model (the tests start Vite themselves), then:
 
-    cd frontend
+    cd backend; .\scripts\e2e_stack.ps1  # two windows: API + worker, FINAL_BG_MODEL=isnet-general-use
+    cd ..\frontend
     npx playwright install chromium     # once
     npm run e2e                         # or: npm run e2e:headed  to watch
+
+Why the fast model: after payment the worker re-makes the final files (render_final) while the
+order page shows "Preparing your final photo". With the default 8-bit BiRefNet that takes 2-3 min
+on a laptop; with isnet it takes seconds. The tests wait up to 4 min either way
+(`e2e/helpers.ts` `waitForReady`), so a normally started API + worker also works, just slowly.
+Playwright's browsers live in `F:\photo-one-models\ms-playwright` (user environment variable
+`PLAYWRIGHT_BROWSERS_PATH`), not on C:.
 
 Three tests: the happy path, a failing photo, and the admin panel (log in at `/admin`, approve a
 WARN order with the `A` key, the customer's page turns ready).

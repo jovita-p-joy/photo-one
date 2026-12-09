@@ -6,7 +6,7 @@
  * through the file input to keep the test short.
  */
 import {expect, test} from '@playwright/test';
-import {ensureReviewBeforeRelease, startOrder, waitForCheckPage} from './helpers';
+import {ensureReviewBeforeRelease, startOrder, waitForCheckPage, waitForReady} from './helpers';
 
 test('admin approves a WARN order from the review queue', async ({browser, request}) => {
   await ensureReviewBeforeRelease(request);
@@ -51,7 +51,7 @@ test('admin approves a WARN order from the review queue', async ({browser, reque
   await expect(card).toHaveCount(0); // decided: it leaves the queue
   await expect(admin.getByRole('status').filter({hasText: 'approved'})).toBeVisible();
 
-  // ---- the customer: ready
+  // ---- the customer: "Preparing your final photo" while the worker makes the final files, then ready
   await customer.reload();
-  await expect(status).toHaveText('Ready to download');
+  await waitForReady(customer);
 });

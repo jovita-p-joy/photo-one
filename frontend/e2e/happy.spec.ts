@@ -6,7 +6,7 @@
  */
 import {statSync} from 'node:fs';
 import {expect, test} from '@playwright/test';
-import {approveAsAdmin, startOrder, waitForCheckPage} from './helpers';
+import {approveAsAdmin, startOrder, waitForCheckPage, waitForReady} from './helpers';
 
 test('start → camera → check → pay → download', async ({page, request}) => {
   await startOrder(page, /^IN India/, null); // one document: the Indian passport
@@ -36,14 +36,14 @@ test('start → camera → check → pay → download', async ({page, request}) 
   await page.getByRole('link', {name: 'Back to your order'}).click();
   await expect(page).toHaveURL(new RegExp(`/orders/${orderId}$`));
 
-  // WARN photo: reviewed before release.
+  // WARN photo: reviewed before release. (A PASS photo goes straight to "Preparing your final photo".)
   const status = page.getByTestId('order-status');
-  await expect(status).toHaveText(/Being reviewed|Ready to download/);
+  await expect(status).toHaveText(/Being reviewed|Preparing your final photo|Ready to download/);
   if (/Being reviewed/.test((await status.textContent()) ?? '')) {
     await approveAsAdmin(request, orderId);
     await page.reload();
   }
-  await expect(status).toHaveText('Ready to download');
+  await waitForReady(page); // the final files are made after approval
 
   // Download every final file.
   const buttons = page.getByRole('button', {name: /^Download/});
