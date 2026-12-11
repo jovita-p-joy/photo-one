@@ -64,7 +64,7 @@ ENGINE_JOBS = ("process_photo", "render_final")
 
 
 def studio_look() -> str | None:
-    """This process's demo studio look (engine config STUDIO_LOOK) when DEMO_STUDIO is on,
+    """This process's demo studio mode (engine config STUDIO_LOOK) when DEMO_STUDIO is on,
     else None (normal document photos)."""
     from engine import config as engine_config
 

@@ -28,7 +28,7 @@ from PIL import Image
 from engine import config
 from engine.background import BackgroundResult, composite, estimate_foreground, parse_hex, remove_background
 from engine.checks import Check, all_passed, run_checks, verdict
-from engine.crop import CropFailure, CropPlan, apply_crop, compute_crop
+from engine.crop import CropFailure, CropPlan, apply_crop, compute_crop, studio_crop
 from engine.export import FileSizeError, Rendered, byte_limits, render_output, render_uncropped
 from engine.face import FaceMeasurement, measure_face, refine_face
 from engine.finish import finish_source, sharpen_output
@@ -178,7 +178,7 @@ def analyse(image: np.ndarray, model: str | None = None, studio: bool = False) -
 
     The background model runs even if the document will not allow edits: the hair-top rule
     (e.g. US: "top of the hair") needs the person mask to find the top of the head.
-    studio: the demo studio portrait is coming (it needs the mask down to mid-chest).
+    studio: demo studio mode is coming (the mask must reach the shoulders and chest).
     """
     timing: dict[str, float] = {}
     t = time.perf_counter()
@@ -192,9 +192,7 @@ def analyse(image: np.ndarray, model: str | None = None, studio: bool = False) -
     bg = remove_background(image, face, model, studio)
     timing["background"] = _ms(t)
     t = time.perf_counter()
-    # Studio: no decontaminate() recolouring (it paints flat patches into soft hair; the
-    # portrait step removes old wall from the outline itself, portrait.remove_old_wall).
-    fg = estimate_foreground(image, bg.alpha, bg.crop_box, None if studio else face.face)
+    fg = estimate_foreground(image, bg.alpha, bg.crop_box, face.face)
     timing["foreground"] = _ms(t)
     head = measure_head_top(bg.alpha, face.face)
     return Analysis(image, face, bg, fg, head, timing)
@@ -371,16 +369,21 @@ def process_document(analysis: Analysis, document: Document, debug: bool = False
                      age_group: str | None = None, studio: str | None = None) -> ProcessResult:
     """All outputs, verify report, print sheet and quality checks for one document.
 
-    studio: None, or a demo studio look ("natural" / "bright" / "warm"): the studio portrait
-    (engine/portrait.py) instead of the document photo. See process_studio.
+    studio: None, or demo studio mode (any value, e.g. config.STUDIO_LOOK). Then, for every
+    document: (1) crop = the photo's own framing, face centred, 3:4 (crop.studio_crop; no
+    head-size rule), (2) the cut-out on white, (3) the light finish (white balance, exposure,
+    a little contrast, light sharpening). Passport rules do not apply (studio_checks).
 
     age_group: None (adult) or "under_10" / "under_6" / "under_1": applies the document's
     child relaxations to the quality checks.
     A failed quality verdict does NOT stop the files being made: they are marked "preview".
     """
     if studio:
-        return process_studio(analysis, document, studio, debug, age_group)
+        from engine.studio import studio_document
+
+        document = studio_document(document)
     result = ProcessResult(document.slug, ok=False, failures=[], analysis=analysis.to_dict())
+    result.studio = studio
     plans: list[CropPlan] = []
     refused_scales: list[float] = []
     if analysis.face.face is None:
@@ -388,13 +391,18 @@ def process_document(analysis: Analysis, document: Document, debug: bool = False
         return _finish(result, analysis, document, plans, age_group, debug)
 
     src, pad_rgb, result.finish = source_for(analysis, document)
+    if studio:
+        from engine.studio import light_contrast
+
+        src = light_contrast(src, analysis.bg.alpha, config.STUDIO_CONTRAST)
     source_size = (src.shape[1], src.shape[0])
     for output in document.outputs:
         alpha_out = None
         plan = None
         try:
             if output.crop:
-                plan = compute_crop(analysis.face, analysis.head, document, output)
+                plan = (studio_crop(analysis.face, analysis.head, output) if studio
+                        else compute_crop(analysis.face, analysis.head, document, output))
                 if isinstance(plan, CropFailure):
                     result.failures.extend(plan.checks)
                     if plan.scale is not None:
@@ -418,6 +426,10 @@ def process_document(analysis: Analysis, document: Document, debug: bool = False
                                          [output.min_kb, output.max_kb], RETAKE))
             continue
         checks, measured = _verify(rendered, output, document, alpha_out, source_size)
+        if studio:
+            # The head size and position are the photo's own: only the file checks and
+            # "one face" count (the measured numbers stay in the report).
+            checks = [c for c in checks if c.id not in ("head_height_pct", "face_centred")]
         result.outputs.append(rendered)
         result.reports.append(OutputReport(output.id, output.kind, output.crop,
                                            plan.to_dict() if plan else None, checks, measured))
@@ -450,58 +462,6 @@ def studio_checks(checks: list[Check]) -> list[Check]:
             c = replace(c, level="warn")
         out.append(c)
     return out
-
-
-def process_studio(analysis: Analysis, document: Document, look: str, debug: bool = False,
-                   age_group: str | None = None) -> ProcessResult:
-    """The demo studio portrait for one photo: the studio crop (studio.studio_document), the
-    portrait made ONCE at the largest output's size (engine/portrait.py), then each output
-    resized from it and verified like any output. Passport rules do not apply (studio_checks).
-    The background step must have run with studio=True (analyse), so the mask reaches the chest.
-    """
-    from engine.portrait import look_lut, make_portrait
-    from engine.studio import studio_document
-
-    look_lut(look)                                    # unknown look: error now, not mid-way
-    document = studio_document(document)
-    result = ProcessResult(document.slug, ok=False, failures=[], analysis=analysis.to_dict())
-    result.studio = look
-    if analysis.face.face is None:
-        result.failures.append(Check.from_bool("face_found", False, 0, 1, analysis.face.reason or RETAKE))
-        return _finish(result, analysis, document, [], age_group, debug)
-
-    biggest = max(document.outputs, key=lambda o: o.pixel_size()[1])
-    plan = compute_crop(analysis.face, analysis.head, document, biggest)
-    # Edits are allowed in studio mode, so the crop is never refused (it pads instead).
-    portrait, alpha, rep = make_portrait(analysis.image, analysis.bg.alpha, analysis.foreground,
-                                         analysis.face.face, plan, biggest.pixel_size(), look)
-    result.finish = {"studio": rep}
-    plans = [plan]
-    for output in document.outputs:
-        size = output.pixel_size()
-        alpha_out = cv2.resize(alpha, size, interpolation=cv2.INTER_AREA)
-        try:
-            rendered = render_output(portrait, output)
-        except FileSizeError as e:
-            result.failures.append(Check.from_bool(f"{output.id}:file_size", False, str(e),
-                                                   [output.min_kb, output.max_kb], RETAKE))
-            continue
-        checks, measured = _verify(rendered, output, document, alpha_out, (portrait.shape[1], portrait.shape[0]))
-        result.outputs.append(rendered)
-        result.reports.append(OutputReport(output.id, output.kind, output.crop, plan.to_dict(), checks, measured))
-        if debug and "head_pct" in measured:
-            from engine.debug import draw_output_debug
-
-            result.debug[output.id] = draw_output_debug(rendered.rgb, measured, document.head.height_pct)
-    if result.failures:
-        result.outputs.clear()
-        return _finish(result, analysis, document, plans, age_group, debug)
-    prints = [(o, r) for o in document.outputs for r in result.outputs if r.output_id == o.id and o.kind == "print"]
-    if prints:
-        out, rendered = prints[0]
-        result.sheet = make_sheet(rendered.rgb, out, document)
-    result.verified = all(all_passed(r.checks) for r in result.reports)
-    return _finish(result, analysis, document, plans, age_group, debug)
 
 
 def process(image, document_slug: str, debug: bool = False, model: str | None = None,

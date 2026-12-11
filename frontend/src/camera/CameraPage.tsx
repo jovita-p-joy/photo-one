@@ -418,7 +418,7 @@ export function CameraPage() {
                 <dt className="text-ink/50">Size</dt>
                 <dd className="text-right">{studioMode ? 'Portrait 3:4' : docInfo.size}</dd>
                 <dt className="text-ink/50">Background</dt>
-                <dd className="text-right">{studioMode ? 'Studio wall' : docInfo.background}</dd>
+                <dd className="text-right">{studioMode ? 'White' : docInfo.background}</dd>
               </dl>
             )}
             <a href={`/start.html?${selectionQuery(selection)}`} className="mt-3 inline-flex min-h-11 items-center text-[13.5px] font-medium text-ink/60 hover:text-ink">
@@ -685,7 +685,7 @@ function Tips({tips, mode, studio = false}: {tips: string[]; mode: CaptureMode; 
         'Face a window — no window or lamp behind you',
         'Sit as you normally do: head and upper chest in the frame',
         'Camera at eye level, look straight at it',
-        'Any background — it becomes a studio wall',
+        'Any background — it becomes white',
       ]
     : [
         'Face a window — no window or lamp behind you',

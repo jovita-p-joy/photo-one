@@ -204,14 +204,12 @@ python scripts\quality_gallery.py      # -> eval\quality.html: before / isnet / 
 The studio finish (`engine\finish.py`, settings `FINISH_*` in `engine\config.py`) runs only for
 documents that allow edits (AE, EU, IN). `FINISH_ENABLED = False` turns it off.
 
-**Demo studio mode** (`engine\portrait.py`, `engine\studio.py`, settings `STUDIO_*`):
-`DEMO_STUDIO=true` (or `.\scripts\demo_up.ps1 -Studio`) turns every photo into a retouched studio
-portrait: head ~40-45 % of the height down to mid-chest (35:45), GFPGAN face restore and
-Real-ESRGAN upscale (ONNX, CPU; `python scripts\download_models.py --studio`), frequency-
-separation skin retouch, a colour look (`STUDIO_LOOK`: natural / bright / warm) and a generated
-soft studio wall. Passport rules are ignored. For demos only: not valid for official documents.
-`python scripts\studio_lab.py` writes `eval\studio_lab\index.html` (original and the three looks,
-timing per step).
+**Demo studio mode** (`engine\studio.py`, `crop.studio_crop`, settings `STUDIO_*`):
+`DEMO_STUDIO=true` (or `.\scripts\demo_up.ps1 -Studio`) makes every document a 3:4 studio photo
+in three steps: (1) the photo's own framing, face centred, never zoomed in; (2) the normal
+cut-out onto white; (3) the normal light finish plus `STUDIO_CONTRAST`. No face restoration,
+upscaling or skin smoothing. Passport rules are ignored. For demos only: not valid for
+official documents.
 
 `report.html`: the goal is **0 good photos rejected**. Its edge-quality column (halo / holes /
 old-wall pixels, `engine\edge_quality.py`) is a metric only: no verdict depends on it.

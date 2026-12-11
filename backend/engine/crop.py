@@ -116,15 +116,6 @@ def _fit_axis(start: float, length: float, limit: int) -> float:
     return start
 
 
-def _bottom_inside(cx: float, cy: float, angle: float, x0: float, y1: float, width: float, img_h: int) -> bool:
-    """Do both bottom corners of a box (x0..x0+width at row y1, in the frame rotated by
-    `angle` about (cx, cy), as apply_crop cuts it) lie on or above the photo's bottom edge?"""
-    m = cv2.invertAffineTransform(cv2.getRotationMatrix2D((cx, cy), angle, 1.0))
-    corners = np.array([[x0, y1, 1.0], [x0 + width, y1, 1.0]], np.float64)
-    src_y = corners @ m[1]
-    return bool((src_y <= img_h + config.CROP_EDGE_TOLERANCE_PX).all())
-
-
 def compute_crop(face: FaceMeasurement, head: HeadTop, document: Document, output: Output) -> CropPlan | CropFailure:
     """Plan the crop of `output` (an output with crop: true) from the measured photo."""
     if not output.crop:
@@ -148,22 +139,9 @@ def compute_crop(face: FaceMeasurement, head: HeadTop, document: Document, outpu
 
     img_w, img_h = face.image_width, face.image_height
     roll_angle = -roll if straighten else 0.0
-    margin = document.head.top_margin_pct
-    if margin is not None:
-        # Fixed space above the head (studio framing), head at target_pct: never zoomed in.
-        # If the box's bottom corners fall below the photo's bottom edge (the straightening
-        # rotation tilts that edge), move the box up in small steps (more wall above the
-        # hair; above the photo it is generated wall) until they are inside, but never so far
-        # that the chin leaves the box.
-        y0 = top_y - (margin / 100) * crop_h
-        step = 0.005 * crop_h
-        while (y0 + crop_h - step > chin_y and
-               not _bottom_inside(eye_x, eye_y, roll_angle, eye_x - crop_w / 2, y0 + crop_h, crop_w, img_h)):
-            y0 -= step
-    else:
-        y0 = top_y - config.HEAD_TOP_MARGIN_SHARE * (crop_h - head_px)
-        # Never cut the hair top: at least CROP_MIN_HEADROOM_PCT of the height above it.
-        y0 = min(y0, top_y - config.CROP_MIN_HEADROOM_PCT / 100 * crop_h)
+    y0 = top_y - config.HEAD_TOP_MARGIN_SHARE * (crop_h - head_px)
+    # Never cut the hair top: at least CROP_MIN_HEADROOM_PCT of the height above it.
+    y0 = min(y0, top_y - config.CROP_MIN_HEADROOM_PCT / 100 * crop_h)
     x0 = eye_x - crop_w / 2
     x0 = _fit_axis(x0, crop_w, img_w)
     y0 = _fit_axis(y0, crop_h, img_h)
@@ -239,3 +217,41 @@ def apply_crop(image: np.ndarray, plan: CropPlan, pad_value=0, interpolation: in
     if sx1 > sx0 and sy1 > sy0:
         out[sy0 - y0:sy1 - y0, sx0 - x0:sx1 - x0] = image[sy0:sy1, sx0:sx1]
     return out
+
+
+def studio_crop(face: FaceMeasurement, head: HeadTop, output: Output) -> CropPlan:
+    """Demo studio mode: the photo's OWN framing, never zoomed in (no head-size rule).
+
+    The box has the output's shape (3:4) and is as tall as the photo, centred left-right on
+    the face (white is padded in where it reaches past a side; the person is already on
+    white). A photo narrower than that keeps its full width and is cut in height instead,
+    with STUDIO_TOP_MARGIN_PCT of the box above the hair (or from the photo's top).
+    No rotation: the photo stays as taken."""
+    if face.face is None:
+        raise ValueError("studio_crop needs a detected face")
+    out_w, out_h = output.pixel_size()
+    aspect = out_w / out_h
+    img_w, img_h = face.image_width, face.image_height
+    eyes, _, _ = face_axes(face.face)
+    eye_x, eye_y = float(eyes[0]), float(eyes[1])
+    top_y, chin_y = float(head.head_top_y), float(face.face.key_points.chin.y)
+
+    crop_h = float(img_h)
+    crop_w = crop_h * aspect
+    if crop_w > img_w:                       # narrower photo: full width, cut the height
+        crop_w = float(img_w)
+        crop_h = crop_w / aspect
+    x0 = eye_x - crop_w / 2                  # face centred left-right
+    y0 = 0.0
+    if crop_h < img_h:
+        y0 = min(max(top_y - config.STUDIO_TOP_MARGIN_PCT / 100 * crop_h, 0.0), img_h - crop_h)
+    bx0, by0 = int(round(x0)), int(round(y0))
+    bx1, by1 = bx0 + int(round(crop_w)), by0 + int(round(crop_h))
+    pad = {"top": max(0, -by0), "bottom": max(0, by1 - img_h),
+           "left": max(0, -bx0), "right": max(0, bx1 - img_w)}
+    head_px = chin_y - top_y
+    return CropPlan(
+        output_id=output.id, out_size=(out_w, out_h), angle_deg=0.0, center=(eye_x, eye_y),
+        box=(bx0, by0, bx1, by1), scale=out_h / (by1 - by0), top_y=top_y, chin_y=chin_y,
+        eye_x=eye_x, head_px=head_px, target_pct=head_px / (by1 - by0) * 100,
+        top_source=head.source, pad=pad)

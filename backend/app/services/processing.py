@@ -19,12 +19,12 @@ from engine.rules import Document
 
 from app.services.watermark import make_preview
 
-STUDIO_NOTICE = ("Studio portrait (demo mode): studio framing and retouching. "
+STUDIO_NOTICE = ("Studio photo (demo mode): your own framing on a white background. "
                  "Not valid for passports, visas or other official documents.")
 
 
 def studio_strength() -> str | None:
-    """The demo studio look (engine config STUDIO_LOOK: "natural", "bright" or "warm") when
+    """The demo studio mode's name (engine config STUDIO_LOOK) when
     DEMO_STUDIO is on, else None (normal document photos). Only for jobs queued before jobs
     carried their mode (payload["studio"], see jobs.enqueue)."""
     from app.config import get_settings
@@ -123,8 +123,8 @@ def compute(original_jpeg: bytes, rule: dict, subject: str, watermark_text: str,
     """force_final: an admin approved this photo despite a FAIL verdict (with a note, audited).
     Then the deliverable files are made for engine status "preview" too. Never for "none":
     without outputs there is nothing to deliver.
-    studio: the demo studio look the JOB was queued with (jobs.enqueue), or None: then every
-    document becomes a 3:4 studio portrait, whatever its own size."""
+    studio: the demo studio mode the JOB was queued with (jobs.enqueue), or None. Set: every
+    document becomes a 3:4 studio photo (engine.pipeline.process_document)."""
     document = Document.model_validate(rule)
     image = load_image(original_jpeg)
     # = engine.pipeline.process(image, slug), but with the order's own rule version.
@@ -133,7 +133,7 @@ def compute(original_jpeg: bytes, rule: dict, subject: str, watermark_text: str,
                               age_group=AGE_GROUPS[subject], studio=studio)
     if studio:
         from engine.studio import studio_document
-        document = studio_document(document)   # guides below show the studio framing range
+        document = studio_document(document)   # the report names the studio document
 
     files: list[OutFile] = []
     measured = {rep.output_id: rep.measured for rep in result.reports}
@@ -167,7 +167,8 @@ def compute(original_jpeg: bytes, rule: dict, subject: str, watermark_text: str,
         # each problem once, worst first in pipeline order (see ProcessResult.problems)
         "messages": [{"id": c.id, "level": c.level, "message_for_user": c.message}
                      for c in result.problems()],
-        "guides": head_guides(result.reports, document.head.height_pct),
+        # Studio: no head-size rule, so no head-size guide lines.
+        "guides": {} if studio else head_guides(result.reports, document.head.height_pct),
         # Demo studio mode: the customer must see that these photos are not for documents.
         "studio_notice": STUDIO_NOTICE if studio else None,
     }

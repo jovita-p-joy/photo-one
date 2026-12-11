@@ -1128,3 +1128,22 @@ process_studio, engine/portrait.py, and nothing else changes).
 - **Black hair / neck fix:** `neat_hair`'s float32 blur gave alpha 1.0000001, and the grain
   step's `(1 - alpha) ** 0.5` turned that into NaN = black pixels over the hair and neck.
   Alpha is clipped to [0, 1] and the grain step uses `max(0, 1 - alpha)`.
+
+### Studio mode simplified to three steps (2026-12-11)
+
+- **Why:** the studio portrait (GFPGAN, Real-ESRGAN, segmenter, frequency-separation skin
+  smoothing, LUT looks, generated wall) took 30-40 s per photo and the head-size crop zoomed in
+  on photos that were already framed well. Customers want their own framing on white, fast.
+- **Now** (`pipeline.process_document` with `studio` set, every document): (1) crop =
+  `crop.studio_crop`: the photo's own framing, a 3:4 box as tall as the photo, face centred
+  left-right (white padded in at a side if needed), no rotation, never zoomed; a photo
+  narrower than 3:4 keeps its width and is cut in height with `STUDIO_TOP_MARGIN_PCT` above the
+  hair. (2) The normal cut-out onto white. (3) The normal light finish (`engine/finish.py`:
+  white balance, exposure, light sharpening) plus `STUDIO_CONTRAST` on the person only.
+- **Checks:** head size and centring are the photo's own, so `head_height_pct` /
+  `face_centred` are dropped per output in studio mode; no head-size guide lines in the report.
+- **Removed:** `engine/portrait.py`, the retouch helpers in `engine/studio.py`, their config,
+  `scripts/studio_lab.py` and `download_models.py --studio` (git history has them).
+- **Measured** (latest upload, 1920 x 1080, laptop CPU, models warm): 7.4 s per job
+  (background model 2.4 s, foreground 0.6 s, crop + white + finish + files + verify 2.0 s);
+  was 36-44 s.
