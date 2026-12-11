@@ -227,6 +227,24 @@ def test_api_document_with_background_replaced_has_no_notice(client):
     assert client.get("/api/documents/in-passport").json()["background_notice"] is None
 
 
+def test_api_document_has_no_studio_framing_normally(client):
+    assert client.get("/api/documents/in-passport").json()["studio"] is None
+
+
+def test_api_document_gives_studio_framing_in_demo_studio_mode(client, monkeypatch):
+    # The camera guide frames for the studio crop, with the server's own numbers.
+    from app.config import get_settings
+    from engine import config as engine_config
+    monkeypatch.setattr(get_settings(), "demo_studio", True)
+    doc = client.get("/api/documents/ca-passport").json()
+    assert doc["studio"] == {"head_pct": list(engine_config.STUDIO_HEAD_PCT),
+                             "head_pct_max": engine_config.STUDIO_HEAD_PCT_MAX,
+                             "top_margin_pct": engine_config.STUDIO_TOP_MARGIN_PCT,
+                             "background": engine_config.STUDIO_BACKGROUND}
+    # Studio mode replaces every background with white: no "your wall must be right" notice.
+    assert doc["background_notice"] is None
+
+
 def test_api_unknown_document_is_404(client):
     resp = client.get("/api/documents/xx-nope")
     assert resp.status_code == 404

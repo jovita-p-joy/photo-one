@@ -6,8 +6,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.database import get_session
 from app.services import settings_store
+from engine import config as engine_config
 from engine import rules
 from engine.checks import background_notice
 from engine.rules import Document
@@ -41,11 +43,31 @@ def list_countries() -> list[CountrySummary]:
     ]
 
 
+class StudioFraming(BaseModel):
+    """Demo studio mode's framing, for the live camera guide (same numbers the server crops
+    with: engine/config.py STUDIO_*). The camera sizes its oval and frame from these."""
+    head_pct: tuple[float, float]
+    head_pct_max: float
+    top_margin_pct: float
+    background: str
+
+
 class DocumentWithPrice(Document):
     price_aed: Decimal
     # Customer text: set when we cannot replace the background (edits not allowed), so the
     # site can say so before the photo is taken. None when we replace it.
     background_notice: str | None = None
+    # Set only when the API runs with DEMO_STUDIO: photos get studio framing, not this
+    # document's head size, so the camera guide must frame for that instead.
+    studio: StudioFraming | None = None
+
+
+def studio_framing() -> StudioFraming | None:
+    if not get_settings().demo_studio:
+        return None
+    return StudioFraming(head_pct=engine_config.STUDIO_HEAD_PCT, head_pct_max=engine_config.STUDIO_HEAD_PCT_MAX,
+                         top_margin_pct=engine_config.STUDIO_TOP_MARGIN_PCT,
+                         background=engine_config.STUDIO_BACKGROUND)
 
 
 @router.get("/documents/{slug}", response_model=DocumentWithPrice)
@@ -54,7 +76,10 @@ def get_document(slug: str, session: Session = Depends(get_session)) -> Document
         doc = rules.get_document(slug)
     except KeyError:
         raise HTTPException(status_code=404, detail=f"Unknown document: {slug}")
+    studio = studio_framing()
+    # Studio mode always replaces the background with white (engine/studio.py), so no notice.
+    notice = None if studio else background_notice(
+        doc.edits_allowed, doc.background.target is not None, doc.background.accepted)
     return DocumentWithPrice.model_validate(
         doc.model_dump() | {"price_aed": settings_store.price_for(session, slug),
-                            "background_notice": background_notice(
-                                doc.edits_allowed, doc.background.target is not None, doc.background.accepted)})
+                            "background_notice": notice, "studio": studio})
