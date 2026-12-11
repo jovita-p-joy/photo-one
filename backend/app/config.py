@@ -59,10 +59,12 @@ class Settings(BaseSettings):
     # limit above within minutes. 0 = the production limits in development too.
     dev_upload_rate: int = 200
 
-    # ---- Demo studio mode (engine/studio.py) ----
-    # True: every photo gets studio portrait framing and the studio retouch (strength: engine
-    # config STUDIO_RETOUCH) on white. For DEMOS only: the files are NOT valid for official
-    # documents, and the photo report carries a studio_notice saying so.
+    # ---- Demo studio mode (engine/portrait.py) ----
+    # True: every photo becomes a retouched studio portrait (head and upper chest, 35:45, on a
+    # generated studio wall; colour look: engine config STUDIO_LOOK). Passport rules are not
+    # applied. For DEMOS only: the files are NOT valid for official documents, and the photo
+    # report carries a studio_notice saying so. Needs the studio models
+    # (scripts/download_models.py --studio); without them those steps are skipped.
     demo_studio: bool = False
 
     # ---- Jobs / worker ----

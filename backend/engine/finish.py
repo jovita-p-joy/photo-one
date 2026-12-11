@@ -53,7 +53,6 @@ class FinishReport:
     edge_soften_sigma: float = 0.0           # px, extra blur given to the cut-out edge
     photo_grain: float = 0.0                 # 0-1, noise measured on the face
     grain_added: float = 0.0                 # 0-1, grain given to the edge band
-    studio: dict | None = None               # demo studio retouch report (None: not studio)
     timing_ms: float = 0.0
 
     def to_dict(self) -> dict:
@@ -225,15 +224,12 @@ def tone_gains(image01: np.ndarray, alpha: np.ndarray, face_w: float, face: np.n
 
 
 def finish_source(image: np.ndarray, alpha: np.ndarray, foreground: np.ndarray, face: FaceData,
-                  crop_box: Box, target_hex: str, studio: str | None = None) -> tuple[np.ndarray, FinishReport]:
+                  crop_box: Box, target_hex: str) -> tuple[np.ndarray, FinishReport]:
     """The finished composite (uint8 RGB, source size) on `target_hex`, and what was done.
 
     image: original RGB uint8; alpha: the cleaned mask (0-1); foreground: estimate_foreground's
     colours (0-1). Inputs are not modified. Only the model's crop box is worked on: alpha is 0
     outside it, so everything there is background anyway.
-    studio: a demo studio retouch strength (engine/studio.py) or None. With it: a neat hair
-    silhouette first, the retouch after the colour-noise step, edge colours from inside the
-    person (no fringe) and a gentler light wrap.
     """
     t0 = time.perf_counter()
     rep = FinishReport()
@@ -248,11 +244,6 @@ def finish_source(image: np.ndarray, alpha: np.ndarray, foreground: np.ndarray, 
     fg = foreground[ys, xs].astype(np.float32).copy()
     face_m = face_hull_mask(face, a.shape, offset=(x0, y0))
     face_w = float(face.box.width)
-    hair_rep = None
-    if studio:
-        # Neat hair silhouette first, so every later step (tone, edge band, wrap) sees it.
-        from engine.studio import neat_hair
-        fg, a, hair_rep = neat_hair(img, fg, a, face, (x0, y0))
 
     # 1. tone, applied to the person's colours in linear light
     gains = tone_gains(img, a, face_w, face_m, rep)
@@ -264,12 +255,6 @@ def finish_source(image: np.ndarray, alpha: np.ndarray, foreground: np.ndarray, 
         ycc[..., ch] = cv2.bilateralFilter(np.ascontiguousarray(ycc[..., ch]), -1,
                                            config.FINISH_CHROMA_SIGMA_COLOR, config.FINISH_CHROMA_SIGMA_PX)
     fg = np.clip(cv2.cvtColor(ycc, cv2.COLOR_YCrCb2RGB), 0.0, 1.0)
-    if studio:
-        from engine.studio import retouch   # here, not at the top: studio imports rules
-        from engine.studio import clean_edge_colours
-        fg, rep.studio = retouch(fg, a, face, (x0, y0), studio)
-        rep.studio["hair"] = hair_rep
-        fg = clean_edge_colours(fg, a, face_w)      # no grey / white fringe on the new white
 
     # 3. grain: the edge band's colours were replaced by a smooth estimate: give it the
     #    photo's own grain back (measured on flat face skin), same size of grain.
@@ -288,11 +273,9 @@ def finish_source(image: np.ndarray, alpha: np.ndarray, foreground: np.ndarray, 
         fg[band] = np.clip(fg[band] + n[:, None], 0.0, 1.0)   # same on R, G, B: brightness only
         rep.grain_added = rep.photo_grain
 
-    # 4. light wrap: new background colour on the outer edge of the person (not the face);
-    #    gentler in studio mode (soft blend into pure white, no visible light fringe).
+    # 4. light wrap: new background colour on the outer edge of the person (not the face).
     sw = max(0.5, config.FINISH_WRAP_WIDTH_FACE * face_w)
-    strength = config.STUDIO_WRAP_STRENGTH if studio else config.FINISH_WRAP_STRENGTH
-    wrap = strength * (1.0 - cv2.GaussianBlur(a, (0, 0), sw))
+    wrap = config.FINISH_WRAP_STRENGTH * (1.0 - cv2.GaussianBlur(a, (0, 0), sw))
     wrap = np.where((a > 0) & ~face_m, wrap, 0.0).astype(np.float32)[..., None]
     fg = fg * (1.0 - wrap) + target * wrap
 

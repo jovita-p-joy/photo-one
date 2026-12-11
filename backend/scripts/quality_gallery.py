@@ -57,20 +57,6 @@ SCORES = [("halo_px", "halo on target"), ("probe_halo_px", "halo on dark probe")
           ("model_s", "model s")]
 
 
-def _studio_zooms(img: Image.Image, g: dict) -> list[tuple[str, Image.Image]]:
-    """Face zoom (under the eyes) and hair-side zoom (outline, glints), from the file's guides."""
-    hh = g["chin_y"] - g["top_y"]
-    face = img.crop(tuple(round(c) for c in (g["eye_x"] - 0.42 * hh, g["top_y"] + 0.18 * hh,
-                                             g["eye_x"] + 0.42 * hh, g["chin_y"] + 0.02 * hh)))
-    side = img.crop(tuple(round(c) for c in (max(0, g["eye_x"] - 0.95 * hh), g["top_y"] + 0.15 * hh,
-                                             g["eye_x"] - 0.2 * hh, min(img.height, g["chin_y"] + 0.45 * hh))))
-    out = []
-    for name, im in (("face", face), ("hair side", side)):
-        if im.width > 2 and im.height > 2:
-            out.append((name, im.resize((STUDIO_FACE_W, round(im.height * STUDIO_FACE_W / im.width)), Image.LANCZOS)))
-    return out
-
-
 def previews_section() -> str:
     """The customer's watermarked preview (what the browser gets before payment): the one a
     phone test was SERVED (copied from storage as <photo>__served.jpg), and the worker's
@@ -112,66 +98,6 @@ def previews_section() -> str:
             "database has it (80-85 % head, admin-edited, so the rule file's change did not reach it). "
             "<b>Now</b>: the same photo and rule; normal mode keeps at least 8 % of the height above the hair; "
             "studio mode gives the preview the studio framing and the studio finish, watermark on top.</p>"
-            f"<table><tr><th>photo</th>{head}</tr>{''.join(rows)}</table>")
-
-
-def studio_section() -> str:
-    """Demo studio mode, medium: the normal in-passport file, medium BEFORE this round of
-    fixes (eval/edge_debug/studio/before/) and medium now, each with face and hair zooms
-    (from scripts/studio_debug.py)."""
-    path = STUDIO / "studio.json"
-    if not path.exists():
-        return "<p class='miss'>Demo studio mode: not run (python scripts/studio_debug.py).</p>"
-    from engine import config      # the current default strength
-    data = json.loads(path.read_text(encoding="utf-8"))
-    before = json.loads((STUDIO / "before" / "studio.json").read_text(encoding="utf-8")) \
-        if (STUDIO / "before" / "studio.json").exists() else {}
-    strength = config.STUDIO_RETOUCH
-    cols = [("Normal in-passport file", STUDIO, "normal", data),
-            (f"Studio {strength}: before", STUDIO / "before", strength, before),
-            (f"Studio {strength}: after (now)", STUDIO, strength, data)]
-    head = "".join(f"<th>{html.escape(c[0])}</th>" for c in cols)
-    rows = []
-    for photo in data:
-        cells = [f"<td><b>{html.escape(photo)}</b></td>"]
-        for _, folder, name, src in cols:
-            v = src.get(photo, {}).get(name)
-            f = folder / f"{photo}__{name}.png"
-            if v is None or not f.exists():
-                cells.append("<td class='miss'>not made then</td>")
-                continue
-            img = Image.open(f).convert("RGB")
-            full = img.resize((round(img.width * STUDIO_H / img.height), STUDIO_H), Image.LANCZOS)
-            zooms = "".join(f"<div>{n}<img src='{b64(z, 'JPEG')}' onclick='zoom(this)' alt='{n}'></div>"
-                            for n, z in _studio_zooms(img, v["guides"]))
-            r = v.get("retouch") or {}
-            nums = [("verdict", v["verdict"]), ("head % of height", v["head_pct"])]
-            if v.get("mask_model", "birefnet-portrait-int8") != "birefnet-portrait-int8":
-                nums.append(("mask", f"{v['mask_model']} (BiRefNet ran out of memory)"))
-            if r:
-                if "cast_db" in r:
-                    nums += [("face L* in / brightening (1 = full)", f"{r['skin_L_in']} / {r['bright_lift_scale']}"),
-                             ("cool cast fixed, b* added to skin", r["cast_db"]),
-                             ("blue taken out of the hair (share)", r.get("hair_blue_removed")),
-                             ("black point moved, L*", r["black_dL"])]
-                nums.append(("under-eye lift, peak L*", r.get("under_eye_lift_L")))
-                hair = r.get("hair") or {}
-                if hair:
-                    nums += [("hair: gaps filled / frizz removed px", f"{hair['filled_px']} / {hair['removed_px']}"),
-                             ("old wall in hair removed px", hair["glint_px"])]
-            table = "".join(f"<tr><td>{k}</td><td>{html.escape(str(val))}</td></tr>" for k, val in nums)
-            cells.append(f"<td><img src='{b64(full, 'JPEG')}' height='{STUDIO_H}' onclick='zoom(this)' alt='{name}'>"
-                         f"<div class='z'>{zooms}</div><table class='s'>{table}</table></td>")
-        rows.append("<tr>" + "".join(cells) + "</tr>")
-    return (f"<h2>Demo studio mode ({html.escape(strength)}): before / after</h2>"
-            "<p>Studio portrait framing and retouch on pure white: a DEMO look, not for official documents. "
-            "<b>Before</b>: the previous round (neat hair, soft edge). <b>After</b>, for indoor evening light: "
-            "a face that is already bright is not brightened further; a black point (the darkest 1 % of the "
-            "person towards L* 10, the face spared) and contrast around the face's own brightness, so it is not "
-            "flat; a cool / blue cast on the skin turned back to a warm hue, and that share of the blue taken "
-            "out of the hair (a blue scarf stays blue); eye whites clean, never blue; 8 % of the height above "
-            "the hair (was 6 %). Well-lit photos get none of the light fixes (0 in the numbers). "
-            "Click any image to enlarge.</p>"
             f"<table><tr><th>photo</th>{head}</tr>{''.join(rows)}</table>")
 
 
@@ -298,7 +224,6 @@ def main(argv: list[str] | None = None) -> int:
            "<b>change x8</b> = where the finish changed the hair edge (|after - before| x 8, white = more): "
            "grain and edge softening show as a speckled band along the outline.</p>",
            previews_section(),
-           studio_section(),
            "<h2>Background edges and studio finish</h2>",
            "<table><tr><th>photo</th>" + "".join(f"<th>{html.escape(r[2])}</th>" for r in RUNS)
            + "<th>Studio finish: before (final model)</th><th>Studio finish: after</th></tr>"]

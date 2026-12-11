@@ -1052,3 +1052,45 @@ re-framed with a much smaller head anyway.
   main thread (a slow phone segments less often; the video is still drawn every frame with the
   latest mask). Warm-up masks are left out of the timing average. `?debug=1` shows the numbers
   for tuning on a real phone.
+
+## 2026-12-11 — Final studio mode: AI-retouched studio portrait (demo only)
+
+Goal: a normal laptop or phone photo taken at a comfortable distance becomes a professional
+studio portrait (head and upper chest, bright clean face, soft studio wall). Behind
+DEMO_STUDIO only; with it off the passport pipeline is unchanged (process_document branches to
+process_studio, engine/portrait.py, and nothing else changes).
+
+- **Framing:** head 40-45 % of the photo height, 8 % above the hair, cut at mid-chest, 35:45
+  (1400x1800 digital + 35x45 mm print). When the photo ends higher, the head grows (up to
+  80 %) instead of padding: the photo's own last row is never smeared down to fill the frame.
+- **AI models as ONNX on onnxruntime (CPU), no torch.** onnxruntime is already a dependency
+  (rembg), torch would add ~2 GB. GFPGAN 1.4 (Apache-2.0) and Real-ESRGAN x2 (BSD-3-Clause)
+  exports from huggingface.co/facefusion/models-3.0.0, plus MediaPipe's multiclass selfie
+  segmenter (Apache-2.0) for skin / hair / clothes. Downloaded by
+  `scripts/download_models.py --studio` to F:\photo-one-models (PHOTOONE_STUDIO_MODELS),
+  CRC-checked. Missing models: the step is skipped and the report says so.
+- **GFPGAN is blended, not pasted:** weight 0.7 for a small face down to 0.35 for a large one,
+  and only its fine detail is kept (the photo's own low frequencies: same skin tone, same
+  person). Its mask fades to 0 inside the 512 template (a cut-off mask drew a line across the
+  neck). **Real-ESRGAN** only on the head region and only when the crop enlarges the photo
+  (x1.25+); at most 160 k source pixels (~8 s), skipped when shrinking to that budget would
+  leave less than x1.3 real gain.
+- **Retouch:** frequency separation on the segmenter's skin (fine pores kept, spots reduced,
+  tone evened: not plastic), a brightness curve with a protected toe (a plain gamma turned
+  black hair grey), face-shadow lift and a soft key light proportional to L*, CLAHE that fades
+  out on dark hair and moves L* by at most 6, vibrance, whiter eye whites and teeth, gentle
+  sharpening off the skin.
+- **Looks are 3D LUTs built in code** (natural / bright / warm; default natural,
+  STUDIO_LOOK), applied once per distinct 8-bit colour (fast, no 48 MB table).
+- **The wall is generated:** light-grey-to-white radial gradient, gentle vignette, fine noise,
+  a soft shadow behind the shoulders, light wrap on the outline, the photo's grain on the wall.
+  Never a stock image.
+- **Clean outline:** the passport "decontaminate" recolouring is skipped in studio mode (it
+  painted flat patches into soft hair); instead old wall kept along the outline is removed by
+  local colour, loose pieces and faint ghosts are dropped, and pixels on the outline lighter
+  than the hair just inside are pulled to it (no grey halo).
+- **Checks:** passport rules are ignored; only one_face can fail, eyes / sharpness / exposure /
+  resolution are warnings. Previews (isnet mask) and final files (BiRefNet) get the same look.
+- **Measured** (this laptop, CPU): portrait steps 20-30 s per photo on top of the background
+  model; scripts/studio_lab.py prints each step and runs every photo in its own process (like
+  the worker) so BiRefNet fits in memory.

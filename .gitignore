@@ -43,6 +43,7 @@ backend/tests/fixtures/*.png
 **/eval/**/*.pdf
 # Edge before/after runs (scripts/edge_debug.py): alpha masks (.npy) and crops of real faces.
 **/eval/edge_debug/
+**/eval/studio_lab/
 # Debug overlays anywhere in the backend (e.g. face_debug.png): real faces.
 backend/**/*_debug.png
 # Client requirements document: private, never committed (a copy lives outside the repo,

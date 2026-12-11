@@ -24,11 +24,12 @@ STUDIO_NOTICE = ("Studio portrait (demo mode): studio framing and retouching. "
 
 
 def studio_strength() -> str | None:
-    """The demo studio retouch strength when DEMO_STUDIO is on, else None (normal documents)."""
+    """The demo studio look (engine config STUDIO_LOOK: "natural", "bright" or "warm") when
+    DEMO_STUDIO is on, else None (normal document photos)."""
     from app.config import get_settings
     from engine import config as engine_config
 
-    return engine_config.STUDIO_RETOUCH if get_settings().demo_studio else None
+    return engine_config.STUDIO_LOOK if get_settings().demo_studio else None
 
 # Order subject -> the engine's age_group (which child relaxations of the rule apply).
 AGE_GROUPS = {"adult": None, "child": "under_10", "infant": "under_1"}
@@ -125,8 +126,8 @@ def compute(original_jpeg: bytes, rule: dict, subject: str, watermark_text: str,
     # = engine.pipeline.process(image, slug), but with the order's own rule version.
     # debug=True: also draws the check overlay the admin sees (cheap next to the analysis).
     studio = studio_strength()
-    result = process_document(analyse(image), document, debug=True, age_group=AGE_GROUPS[subject],
-                              studio=studio)
+    result = process_document(analyse(image, studio=bool(studio)), document, debug=True,
+                              age_group=AGE_GROUPS[subject], studio=studio)
     if studio:
         from engine.studio import studio_document
         document = studio_document(document)   # guides below show the studio framing range
@@ -199,9 +200,10 @@ def compute_final(original_jpeg: bytes, rule: dict, subject: str, force_final: b
     t = time.perf_counter()
     document = Document.model_validate(rule)
     image = load_image(original_jpeg)
+    studio = studio_strength()
     try:
-        result = process_document(analyse(image, model), document, age_group=AGE_GROUPS[subject],
-                                  studio=studio_strength())
+        result = process_document(analyse(image, model, studio=bool(studio)), document,
+                                  age_group=AGE_GROUPS[subject], studio=studio)
     finally:
         if not keep_loaded:
             release_bg_session(model)

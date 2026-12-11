@@ -105,13 +105,16 @@ def bg_model_available(model: str | None = None) -> bool:
 # ---------------------------------------------------------------- 1. crop
 
 
-def head_crop_box(face: FaceData, width: int, height: int) -> Box:
-    """Head-and-shoulders box around the face, clamped to the image, in whole pixels."""
+def head_crop_box(face: FaceData, width: int, height: int, studio: bool = False) -> Box:
+    """Head-and-shoulders box around the face, clamped to the image, in whole pixels.
+    studio: reaches further down and out (the studio portrait goes to mid-chest)."""
     b = face.box
-    x0 = b.x - config.CROP_SIDE_FACTOR * b.width
-    x1 = b.x + b.width + config.CROP_SIDE_FACTOR * b.width
+    side = config.STUDIO_BG_CROP_SIDE_FACTOR if studio else config.CROP_SIDE_FACTOR
+    bottom = config.STUDIO_BG_CROP_BOTTOM_FACTOR if studio else config.CROP_BOTTOM_FACTOR
+    x0 = b.x - side * b.width
+    x1 = b.x + b.width + side * b.width
     y0 = b.y - config.CROP_TOP_FACTOR * b.height
-    y1 = b.y + b.height + config.CROP_BOTTOM_FACTOR * b.height
+    y1 = b.y + b.height + bottom * b.height
     x0, y0 = max(0, int(np.floor(x0))), max(0, int(np.floor(y0)))
     x1, y1 = min(width, int(np.ceil(x1))), min(height, int(np.ceil(y1)))
     return Box(x0, y0, x1 - x0, y1 - y0)
@@ -612,8 +615,10 @@ def clean_mask(
 # ------------------------------------------------------- full pipeline
 
 
-def remove_background(image: np.ndarray, face_result: FaceMeasurement, model: str | None = None) -> BackgroundResult:
-    """Return the person's alpha mask (float 0-1, full image size), quality flags and timings."""
+def remove_background(image: np.ndarray, face_result: FaceMeasurement, model: str | None = None,
+                      studio: bool = False) -> BackgroundResult:
+    """Return the person's alpha mask (float 0-1, full image size), quality flags and timings.
+    studio: the larger box of the studio portrait (head_crop_box)."""
     if face_result.face is None:
         raise ValueError("remove_background needs a detected face (face_result.face is None)")
     model = model or config.BG_MODEL
@@ -622,7 +627,7 @@ def remove_background(image: np.ndarray, face_result: FaceMeasurement, model: st
     timing: dict[str, float] = {}
 
     t = time.perf_counter()
-    box = head_crop_box(face, w, h)
+    box = head_crop_box(face, w, h, studio)
     ys, xs = _slices(box)
     crop = image[ys, xs]
     timing["crop"] = _ms(t)
