@@ -26,28 +26,31 @@ export const LIVE = {
   cropFillMax: 0.95,
   /** Oval width / oval height (a face with hair is about 3/4 as wide as it is tall). */
   ovalWidthRatio: 0.74,
-  /** Selfie mode: head height / the guide's head height: accepted range. Below = "move closer",
-   *  above = "move back". 1.12 keeps the crop inside the frame (0.78 x 1.12 = 0.87).
-   *  (Helper mode has its own range below.) */
-  sizeMin: 0.86,
-  sizeMax: 1.12,
   /** Head centre may be this far from the oval's centre, as a share of the oval's height. */
   centreTol: 0.14,
 
+  // ---- The oval and the distance check (selfie mode, and studio mode) ----------------------
+  // All four are % of the DASHED FRAME's height (the final photo's frame on screen); the head
+  // is measured from hair top to chin. A person sitting at a normal laptop distance, shoulders
+  // and chest in view, has the head at about 50 % of it, and that passes.
+  oval: {
+    /** Oval height: a head-sized oval. */
+    heightPct: 55,
+    /** Oval centre, from the top of the dashed frame (50 = middle; 45 = slightly above). */
+    centrePct: 45,
+    /** "Move a little closer" only when the head is under this. */
+    closerBelowPct: 30,
+    /** "Move back" only when the head is over this (studio: or the hair / chin is cut off). */
+    backAbovePct: 65,
+  },
+
   // ---- Demo studio mode (the API's document has `studio` set) ------------------------------
-  // The server frames a studio portrait: head ~40 % of a 3:4 photo, down to mid-chest.
-  // The guide frame (3:4) is as tall as the camera frame allows and the oval is sized for
-  // the head at the API's camera_head_pct (40 %) of it: about 38 % of the webcam frame, which
-  // is how a person sitting at a normal laptop distance appears. The size limits come from the
-  // API too, as the head's share of the CAMERA frame: "move closer" below closer_below_pct
-  // (20), "move back" above back_above_pct (50), when the hair or chin is cut off, or when
-  // there is no room below the chin for the chest (room_head_pct).
+  // The server frames a studio portrait (3:4, head and chest). The guide frame (3:4) is as tall
+  // as the camera frame allows; the oval and the distance limits are LIVE.oval above. Also
+  // "move back" when the hair or chin is cut off by the camera frame's edge.
   studio: {
     /** The 3:4 frame fills this share of the camera frame's height (less on a narrow frame). */
     cropFill: 0.95,
-    /** "Move closer" never asks for more than this share of the guide's head (a narrow phone
-     *  frame makes the guide's head small; 25 % of its height would then be too strict). */
-    sizeMinMax: 0.7,
     /** Head top (hair) may come this close to the camera frame's top edge, chin this close to
      *  its bottom edge, as a share of the head height, before it counts as cut off. */
     edgeMargin: 0.04,
