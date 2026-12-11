@@ -50,6 +50,10 @@ class StudioFraming(BaseModel):
     head_pct_max: float
     top_margin_pct: float
     background: str
+    aspect: tuple[int, int]          # the guide frame's width : height (35:45)
+    camera_head_pct: float           # the oval: head % of the guide frame
+    closer_below_pct: float          # head % of the camera frame under which "move closer"
+    back_above_pct: float            # head % of the camera frame over which "move back"
 
 
 class DocumentWithPrice(Document):
@@ -67,7 +71,10 @@ def studio_framing() -> StudioFraming | None:
         return None
     return StudioFraming(head_pct=engine_config.STUDIO_HEAD_PCT, head_pct_max=engine_config.STUDIO_HEAD_PCT_MAX,
                          top_margin_pct=engine_config.STUDIO_TOP_MARGIN_PCT,
-                         background=engine_config.STUDIO_BACKGROUND)
+                         background=engine_config.STUDIO_BACKGROUND, aspect=engine_config.STUDIO_ASPECT,
+                         camera_head_pct=engine_config.STUDIO_CAMERA_HEAD_PCT,
+                         closer_below_pct=engine_config.STUDIO_CAMERA_CLOSER_PCT,
+                         back_above_pct=engine_config.STUDIO_CAMERA_BACK_PCT)
 
 
 @router.get("/documents/{slug}", response_model=DocumentWithPrice)

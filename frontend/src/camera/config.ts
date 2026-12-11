@@ -35,19 +35,23 @@ export const LIVE = {
   centreTol: 0.14,
 
   // ---- Demo studio mode (the API's document has `studio` set) ------------------------------
-  // The server frames a studio portrait: head 55-60 % of the photo, space above the hair,
-  // shoulders below (those numbers come from the API). The guide is sized for that, so the
-  // customer stands at a comfortable distance instead of filling the frame with their face.
+  // The server frames a studio portrait: head ~40-45 % of a 35:45 photo, down to mid-chest.
+  // The guide frame (35:45) is as tall as the camera frame allows and the oval is sized for
+  // the head at the API's camera_head_pct (40 %) of it: about 38 % of the webcam frame, which
+  // is how a person sitting at a normal laptop distance appears. The size limits come from the
+  // API too, as the head's share of the CAMERA frame: "move closer" below closer_below_pct
+  // (25), "move back" above back_above_pct (60) or when the hair or chin is cut off.
   studio: {
-    /** Selfie: the photo's frame fills this share of the camera frame's height (normal: 0.78).
-     *  Head then about 0.8 x 57.5 % = 46 % of the frame height. */
-    cropFill: 0.8,
-    /** Accepted head size / the guide's. Wider than for a document photo: the server re-crops
-     *  to the studio framing anyway. Above: up to the API's head_pct_max (the server then
-     *  makes the head larger rather than leaving white below the shoulders), and never so big
-     *  that the frame would leave the camera frame. */
-    sizeMin: 0.7,
-    sizeMax: 1.25,
+    /** The 35:45 frame fills this share of the camera frame's height (less on a narrow frame). */
+    cropFill: 0.95,
+    /** "Move closer" never asks for more than this share of the guide's head (a narrow phone
+     *  frame makes the guide's head small; 25 % of its height would then be too strict). */
+    sizeMinMax: 0.7,
+    /** Head top (hair) may come this close to the camera frame's top edge, chin this close to
+     *  its bottom edge, as a share of the head height, before it counts as cut off. */
+    edgeMargin: 0.04,
+    /** Left / right only, as a share of the head height: the server centres the crop itself. */
+    centreTol: 0.35,
   },
 
   // ---- Studio preview (live background replacement in the camera view) ---------------------

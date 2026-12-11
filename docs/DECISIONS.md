@@ -1094,3 +1094,14 @@ process_studio, engine/portrait.py, and nothing else changes).
 - **Measured** (this laptop, CPU): portrait steps 20-30 s per photo on top of the background
   model; scripts/studio_lab.py prints each step and runs every photo in its own process (like
   the worker) so BiRefNet fits in memory.
+
+### Camera guide for the final studio mode (same day)
+
+- **Frame 35:45, oval for a head at 40 % of it** (API `studio.aspect`, `camera_head_pct`),
+  the frame as tall as the camera frame allows (95 %): the head the guide asks for is ~38 % of
+  a laptop webcam frame, which is how someone sitting at a normal laptop distance looks.
+- **Distance limits are on the camera frame**, from the API: "move closer" only when the head
+  is under 25 % of the frame height (never stricter than 0.7x the guide's head, for narrow
+  phone frames), "move back" only over 60 % or when the hair top or chin is at the frame's
+  edge. Centring is left/right only and lenient (the server places the head itself). No
+  helper-distance sizing or preview zoom in studio mode; resolution stays a hint.

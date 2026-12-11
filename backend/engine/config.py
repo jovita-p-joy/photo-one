@@ -483,6 +483,13 @@ STUDIO_TOP_MARGIN_PCT = 8.0
 # The camera page's oval is sized for this head % of its 35:45 frame: the low end of
 # STUDIO_HEAD_PCT, so the guide never asks anyone to come closer than needed.
 STUDIO_CAMERA_HEAD_PCT = 40.0
+# Camera distance, as the head's share of the CAMERA frame height (not the guide frame):
+# "move closer" only below STUDIO_CAMERA_CLOSER_PCT, "move back" only above
+# STUDIO_CAMERA_BACK_PCT (or when the hair top or chin is cut off). A person at a normal laptop
+# distance (head ~35-40 % of the webcam frame, chest visible) is in between.
+STUDIO_CAMERA_CLOSER_PCT = 25.0
+STUDIO_CAMERA_BACK_PCT = 60.0
+STUDIO_ASPECT = (35, 45)             # width : height of every studio photo (STUDIO_OUTPUTS)
 # The studio files: a 35:45 portrait for screens and the same at print size (35 x 45 mm,
 # 600 dpi, for the print sheet). The portrait is rendered once at the largest size.
 STUDIO_OUTPUTS = [

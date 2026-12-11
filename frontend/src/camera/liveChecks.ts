@@ -48,7 +48,14 @@ export function guideFor(frameW: number, frameH: number, rules: GuideRules, mode
 
   let cropH: number;
   let sizeRange: [number, number];
-  if (mode === 'helper') {
+  if (studio) {
+    // Studio (selfie or helper alike): the 35:45 frame as tall as the camera frame allows.
+    // Size limits = head share of the camera frame (API), never stricter than sizeMinMax.
+    cropH = Math.min(LIVE.studio.cropFill * frameH, (LIVE.cropFillMaxWidth * frameW) / rules.aspect);
+    const guideHead = (cropH * headPct) / 100;
+    const lo = Math.min(LIVE.studio.sizeMinMax, (studio.closerPct / 100) * frameH / guideHead);
+    sizeRange = [lo, Math.max(lo, (studio.backPct / 100) * frameH / guideHead)];
+  } else if (mode === 'helper') {
     // Size the guide for a head seen from about 1.5 m: head px = focal px x head cm / distance cm.
     const focalPx = LIVE.helper.focalPerLongSide * Math.max(frameW, frameH);
     const atDistance = (focalPx * LIVE.helper.headHeightCm) / LIVE.helper.distanceCm;
@@ -60,11 +67,8 @@ export function guideFor(frameW: number, frameH: number, rules: GuideRules, mode
     sizeRange = [LIVE.helper.sizeMin, Math.max(LIVE.helper.sizeMin, Math.min(LIVE.helper.sizeMax, cropMax / cropH))];
   } else {
     // Selfie: the crop fills most of the frame (sizeMax is tuned for that).
-    const fill = studio ? LIVE.studio.cropFill : LIVE.cropFillIdeal;
-    cropH = Math.min(fill * frameH, (LIVE.cropFillMaxWidth * frameW) / rules.aspect);
-    sizeRange = studio
-      ? [LIVE.studio.sizeMin, Math.max(LIVE.studio.sizeMin, Math.min(LIVE.studio.sizeMax, studio.headPctMax / studio.headPct, cropMax / cropH))]
-      : [LIVE.sizeMin, LIVE.sizeMax];
+    cropH = Math.min(LIVE.cropFillIdeal * frameH, (LIVE.cropFillMaxWidth * frameW) / rules.aspect);
+    sizeRange = [LIVE.sizeMin, LIVE.sizeMax];
   }
 
   // The frame has exactly the final photo's shape (width / height of the output).
@@ -80,7 +84,7 @@ export function guideFor(frameW: number, frameH: number, rules: GuideRules, mode
   // Helper mode: the face is small in the frame, so zoom the preview until the crop fills
   // about 70 % of the screen's height (and stays inside its width).
   const previewZoom =
-    mode === 'helper' ? Math.max(1, Math.min(LIVE.helper.previewZoomMax, (LIVE.helper.previewCropFill * frameH) / cropH, (0.9 * frameW) / cropW)) : 1;
+    mode === 'helper' && !studio ? Math.max(1, Math.min(LIVE.helper.previewZoomMax, (LIVE.helper.previewCropFill * frameH) / cropH, (0.9 * frameW) / cropW)) : 1;
   return {frameW, frameH, crop, oval, headH, sizeRange, minHeadPx, previewZoom};
 }
 
@@ -251,12 +255,15 @@ export function runChecks(s: FaceSample, history: FaceSample[], guide: Guide, ru
   const h = headHeight(s);
   const size = h / guide.headH;
   const [sizeMin, sizeMax] = guide.sizeRange;
+  // Studio: also "move back" when the hair top or the chin is (nearly) out of the camera frame.
+  const edge = LIVE.studio.edgeMargin * h;
+  const cutOff = Boolean(rules.studio) && (s.chin.y - h < edge || s.chin.y > guide.frameH - edge);
   checks.push({
     id: 'face_size',
-    passed: size >= sizeMin && size <= sizeMax,
+    passed: size >= sizeMin && size <= sizeMax && !cutOff,
     value: round(size),
     threshold: [round(sizeMin), round(sizeMax)],
-    message_for_user: size < sizeMin ? msg.closer : msg.back,
+    message_for_user: size < sizeMin && !cutOff ? msg.closer : msg.back,
   });
 
   // 1b. Enough pixels on the head for the final photo (matters when the camera gives a small
@@ -278,8 +285,11 @@ export function runChecks(s: FaceSample, history: FaceSample[], guide: Guide, ru
   const eyes = mid(s.rightEye, s.leftEye);
   const headCentre = {x: eyes.x, y: s.chin.y - h / 2};
   const dx = (headCentre.x - guide.oval.cx) / guide.headH;
-  const dy = (headCentre.y - guide.oval.cy) / guide.headH;
+  // Studio: left / right only, and lenient (the server places the head in the frame itself;
+  // up / down is covered by the cut-off check above).
+  const dy = rules.studio ? 0 : (headCentre.y - guide.oval.cy) / guide.headH;
   const off = Math.max(Math.abs(dx), Math.abs(dy));
+  const centreTol = rules.studio ? LIVE.studio.centreTol : LIVE.centreTol;
   const onScreenRight = view.mirrored ? dx < 0 : dx > 0; // face shown right of the oval
   let where: string;
   if (Math.abs(dx) >= Math.abs(dy)) {
@@ -289,7 +299,7 @@ export function runChecks(s: FaceSample, history: FaceSample[], guide: Guide, ru
     else where = onScreenRight ? msg.left : msg.right;
   } else if (view.mode === 'helper') where = dy > 0 ? msg.down : msg.up; // face low -> aim lower
   else where = dy > 0 ? msg.up : msg.down;
-  checks.push({id: 'centred', passed: off <= LIVE.centreTol, value: round(off), threshold: LIVE.centreTol, message_for_user: where});
+  checks.push({id: 'centred', passed: off <= centreTol, value: round(off), threshold: centreTol, message_for_user: where});
 
   // 3. Roll (head tilted to one side, or the phone held crooked), from the eye line.
   const relax = rules.poseRelaxed ? LIVE.childPoseRelax : 1;

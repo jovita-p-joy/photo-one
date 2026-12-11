@@ -238,6 +238,8 @@ export function CameraPage() {
 
   const docInfo = COUNTRIES.flatMap((c) => c.docs).find((d) => d.slug === selection.doc);
   const docName = docRules?.name ?? docInfo?.name ?? selection.doc;
+  // Demo studio mode: a studio portrait, not this document's photo (no passport size or tips).
+  const studioMode = Boolean(docRules?.studio);
   const uploadButton = (cls = '') => (
     <button type="button" onClick={() => fileRef.current?.click()} className={`min-h-12 rounded-full px-5 text-[14.5px] font-semibold ${cls}`}>
       Upload a photo instead
@@ -343,7 +345,7 @@ export function CameraPage() {
                 <Centered>
                   <TipsCard
                     docName={docName}
-                    tips={docRules?.tips ?? []}
+                    tips={studioMode ? [] : (docRules?.tips ?? [])}
                     mode={mode}
                     onMode={chooseMode}
                     onStart={startCamera}
@@ -414,9 +416,9 @@ export function CameraPage() {
             {docInfo && (
               <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-[13.5px]">
                 <dt className="text-ink/50">Size</dt>
-                <dd className="text-right">{docInfo.size}</dd>
+                <dd className="text-right">{studioMode ? 'Portrait 35:45' : docInfo.size}</dd>
                 <dt className="text-ink/50">Background</dt>
-                <dd className="text-right">{docInfo.background}</dd>
+                <dd className="text-right">{studioMode ? 'Studio wall' : docInfo.background}</dd>
               </dl>
             )}
             <a href={`/start.html?${selectionQuery(selection)}`} className="mt-3 inline-flex min-h-11 items-center text-[13.5px] font-medium text-ink/60 hover:text-ink">
@@ -424,8 +426,10 @@ export function CameraPage() {
             </a>
           </Panel>
           <Panel className="p-5">
-            <p className="text-[11.5px] font-semibold tracking-[0.08em] text-ink/45 uppercase">For a photo that passes</p>
-            <Tips tips={docRules?.tips ?? []} mode={mode} />
+            <p className="text-[11.5px] font-semibold tracking-[0.08em] text-ink/45 uppercase">
+              {studioMode ? 'For a great portrait' : 'For a photo that passes'}
+            </p>
+            <Tips tips={studioMode ? [] : (docRules?.tips ?? [])} mode={mode} studio={studioMode} />
           </Panel>
           {phase !== 'checking' && uploadButton('border border-ink/15 bg-bone/70 text-ink hover:border-ink/30')}
         </aside>
@@ -675,14 +679,21 @@ function ModeOption({checked, onChange, title, note}: {checked: boolean; onChang
   );
 }
 
-function Tips({tips, mode}: {tips: string[]; mode: CaptureMode}) {
-  const all = [
-    'Face a window — no window or lamp behind you',
-    'Plain, light wall behind you',
-    'No glasses; neutral face, mouth closed',
-    mode === 'helper' ? 'Helper about 1.5 m away, phone at eye level' : 'Phone at eye level, an arm’s length away',
-    ...tips,
-  ];
+function Tips({tips, mode, studio = false}: {tips: string[]; mode: CaptureMode; studio?: boolean}) {
+  const all = studio
+    ? [
+        'Face a window — no window or lamp behind you',
+        'Sit as you normally do: head and upper chest in the frame',
+        'Camera at eye level, look straight at it',
+        'Any background — it becomes a studio wall',
+      ]
+    : [
+        'Face a window — no window or lamp behind you',
+        'Plain, light wall behind you',
+        'No glasses; neutral face, mouth closed',
+        mode === 'helper' ? 'Helper about 1.5 m away, phone at eye level' : 'Phone at eye level, an arm’s length away',
+        ...tips,
+      ];
   return (
     <ul className="mt-2 space-y-1.5">
       {all.slice(0, 6).map((t) => (
