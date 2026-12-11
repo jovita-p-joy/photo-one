@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A newer push to the same branch cancels the run still going.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend tests (pytest, not slow)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: photo_one
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      # The tests create and migrate their own "photo_one_test" database (tests/conftest.py).
+      DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/photo_one
+      # Throwaway values: CI only signs test tokens with them.
+      JWT_SECRET: ci-only-jwt-secret-not-used-anywhere-else
+      SIGNING_SECRET: ci-only-signing-secret-not-used-anywhere-else
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      # opencv-contrib-python (the build mediapipe needs) loads libGL at import time.
+      - name: System libraries for OpenCV
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1 libglib2.0-0
+      - name: Install requirements
+        run: pip install -r requirements.txt
+      # No models and no face photos in CI (large / private): the tests that need them
+      # skip with their reason (see the "skipped" summary); slow tests are excluded by
+      # pytest.ini (-m "not slow").
+      - name: pytest
+        run: pytest -q -rs
+
+  frontend:
+    name: Frontend type-check + build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - name: Type-check
+        run: npm run lint
+      # prebuild (tools/fetch-mediapipe.mjs) downloads the 3.6 MB face model once.
+      - name: Build
+        run: npm run build

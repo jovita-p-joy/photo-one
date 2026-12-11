@@ -45,3 +45,6 @@ backend/tests/fixtures/*.png
 **/eval/edge_debug/
 # Debug overlays anywhere in the backend (e.g. face_debug.png): real faces.
 backend/**/*_debug.png
+# Client requirements document: private, never committed (a copy lives outside the repo,
+# in ..\photo-one-private\). Removed from all history on 2026-12-11.
+docs/requirements.pdf

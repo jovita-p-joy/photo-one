@@ -1,6 +1,6 @@
 # Photo One — homepage (scroll film)
 
-Rebuilt from the "naiade" scroll template for Photo One.
+The Photo One website: the scroll-film homepage, the customer flow (one HTML page per step) and the admin panel.
 
 ## Run it
     npm install

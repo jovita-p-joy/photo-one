@@ -1006,3 +1006,17 @@ contrast pivot moved off mid-grey because it darkened every dark-skinned face. A
 dev database's in-passport rule was admin-edited (5 Dec), so the database owns it and orders
 still get 80-85 % heads, not the rule file's 70-80 %. Not changed here (admin edits win by
 design). No new dependency.
+
+## 2026-12-11 — Public GitHub repo: history cleaned, README, CI
+**What:** Before the first push, the whole history was scanned (paths ever added, every
+diff for keys / tokens / passwords / emails / local paths, the images still in history).
+No `.env`, secret, customer or eval photo was ever committed; the landing-page images are
+generated. `docs/requirements.pdf` (the client's spec) was removed from every commit
+(`git filter-branch`, then reflog expiry and gc) and is now gitignored; a private copy lives
+outside the repo. All commits now carry the GitHub no-reply address. Frontend package
+renamed from the template's "naiade" to "photo-one". CI (`.github/workflows/ci.yml`): the
+fast pytest suite against a Postgres 16 service, plus the frontend type-check and build.
+**Why:** a client's document is not ours to publish, and once it's pushed, a later delete
+leaves it in history. The rewrite was safe because nothing had been pushed yet, and a full
+copy of the folder was taken first. CI runs without models or face photos (large / private):
+those tests already skip with a reason, so a clean checkout runs 327 tests and skips 124.
