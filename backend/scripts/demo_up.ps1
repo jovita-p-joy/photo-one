@@ -5,8 +5,10 @@
 #   .\scripts\demo_up.ps1               build the site, start tunnel + API + worker + site
 #   .\scripts\demo_up.ps1 -SkipBuild    reuse the last build (frontend\dist)
 #   .\scripts\demo_up.ps1 -NoTunnel     everything on http://127.0.0.1:4173 only
-#   .\scripts\demo_up.ps1 -Studio       demo studio mode: your own framing, cut out onto white, light finish
-#                                       (NOT for official documents; see engine\studio.py)
+#   .\scripts\demo_up.ps1 -Studio       demo studio mode ON: your own framing, cut out onto white, light
+#                                       finish (NOT for official documents; see engine\studio.py)
+#   .\scripts\demo_up.ps1 -NoStudio     demo studio mode OFF (normal document photos)
+#   no switch: the mode comes from backend\.env (DEMO_STUDIO=true / false)
 #
 # Needs: cloudflared (https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/
 # or: winget install --id Cloudflare.cloudflared), Postgres running, backend\.env as for development.
@@ -34,6 +36,7 @@ param(
     [switch]$SkipBuild,
     [switch]$NoTunnel,
     [switch]$Studio,
+    [switch]$NoStudio,
     [int]$Port = 4173
 )
 $ErrorActionPreference = "Stop"
@@ -133,8 +136,14 @@ if (-not $NoTunnel) {
 # Read by app\config.py (environment variables override backend\.env).
 $env:FRONTEND_ORIGIN = $public
 $env:PUBLIC_API_URL = $public
-# Read by app\config.py (demo_studio); the API and the worker both need it.
-$env:DEMO_STUDIO = if ($Studio) { "true" } else { "false" }
+# Read by app\config.py (demo_studio); the API and the worker both inherit it. Only a switch
+# sets it. Without one it is REMOVED, so backend\.env decides: this script used to set "false"
+# whenever -Studio was left out, which switched studio mode off behind .env's back (and, as
+# $env: is process-wide, left DEMO_STUDIO=false in the calling terminal too).
+if ($Studio -and $NoStudio) { throw "Use -Studio or -NoStudio, not both." }
+if ($Studio) { $env:DEMO_STUDIO = "true" }
+elseif ($NoStudio) { $env:DEMO_STUDIO = "false" }
+else { Remove-Item Env:DEMO_STUDIO -ErrorAction SilentlyContinue }
 Start-Window "API" $backend "& '$python' -m uvicorn app.main:app --port 8000"
 Start-Window "worker" $backend "& '$python' -m app.worker"
 Start-Window "site" $frontend "npm run preview -- --host 127.0.0.1 --port $Port --strictPort"
@@ -147,14 +156,15 @@ while (-not $ok -and (Get-Date) -lt $deadline) {
     try { $health = Invoke-RestMethod "http://127.0.0.1:8000/health" -TimeoutSec 3; $ok = $health.status -eq "ok" } catch { }
 }
 if (-not $ok) { Write-Warning "The API did not answer /health within 90 s: see the 'demo: API' window." }
-elseif ([bool]$health.demo_studio -ne [bool]$Studio) {
+elseif (($Studio -or $NoStudio) -and [bool]$health.demo_studio -ne [bool]$Studio) {
     # The worker gets the same $env:DEMO_STUDIO as the API; a mismatch means something else
-    # (backend\.env, an old process) decided the mode.
-    Write-Warning "The API reports demo_studio=$($health.demo_studio) but -Studio was $([bool]$Studio): check backend\.env."
+    # (an old process) decided the mode.
+    Write-Warning "The API reports demo_studio=$($health.demo_studio) but -Studio was $([bool]$Studio)."
 }
 
 Write-Host ""
 Write-Host "Demo address: $public" -ForegroundColor Green
-if ($Studio) { Write-Host "Studio mode: own framing on white, light finish (not for official documents)." -ForegroundColor Cyan }
+if ($ok -and $health.demo_studio) { Write-Host "Studio mode ON: own framing on white, light finish (not for official documents)." -ForegroundColor Cyan }
+elseif ($ok) { Write-Host "Studio mode OFF: normal document photos (backend\.env DEMO_STUDIO, or -Studio)." -ForegroundColor Cyan }
 Write-Host "Wait for 'models loaded' in the worker window before the first photo."
 if (-not $NoTunnel) { Write-Host "Anyone with this address can use the site until you close the windows." -ForegroundColor Yellow }
