@@ -408,6 +408,11 @@ def main(argv: list[str] | None = None) -> None:
     executor = PoolExecutor()
     log.info("worker started (job types: %s, timeout %ss, max attempts %d). Ctrl+C to stop.",
              ", ".join(only or HANDLERS), s_cfg.job_timeout_s, s_cfg.job_max_attempts)
+    # Said at start-up so a demo can be checked at a glance: a worker started without
+    # DEMO_STUDIO makes normal document photos, previews included.
+    from app.services.processing import studio_strength
+    studio = studio_strength()
+    log.info("demo studio mode: %s", f"ON ({studio})" if studio else "off (normal document photos)")
     try:
         while True:
             if not run_once(executor, job_types=only):

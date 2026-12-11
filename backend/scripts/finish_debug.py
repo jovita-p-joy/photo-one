@@ -43,9 +43,9 @@ MODELS = ["isnet-general-use", "birefnet-portrait-int8"]
 DOCS = ["in-passport", "eu-schengen-visa"]   # white (#FFFFFF) and the one grey target (#EBEBEB)
 
 
-def analysis_from_saved(path: Path, model: str) -> Analysis | None:
+def analysis_from_saved(path: Path, model: str, folder: Path = AFTER) -> Analysis | None:
     """An Analysis like pipeline.analyse() makes, with the saved mask instead of a model run."""
-    mask = AFTER / f"{path.stem}__{model}__alpha.npy"
+    mask = folder / f"{path.stem}__{model}__alpha.npy"
     if not mask.exists():
         return None
     img = load_image(path)

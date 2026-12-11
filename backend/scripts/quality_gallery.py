@@ -48,6 +48,7 @@ FINISH_NUMBERS = [("wb_used", "white balance used"), ("wb_gains", "WB gains (R, 
                   ("edge_soften_sigma", "edge softened by, px"),
                   ("photo_grain", "photo grain (0-1)"), ("grain_added", "grain added to edge (0-1)")]
 STUDIO = OUT / "studio"
+PREVIEWS = OUT / "previews"   # scripts/preview_debug.py: the watermarked previews the browser gets
 STUDIO_H = 420        # px, height of each studio portrait
 STUDIO_FACE_W = 320   # px, width of the face zoom
 CHANGE_GAIN = 8       # the change map shows |after - before| x this (grain and edge are subtle)
@@ -56,53 +57,121 @@ SCORES = [("halo_px", "halo on target"), ("probe_halo_px", "halo on dark probe")
           ("model_s", "model s")]
 
 
-def studio_section() -> str:
-    """Demo studio mode: the normal in-passport file, then light / medium / strong (from
-    scripts/studio_debug.py), each with a face zoom (same box in every column)."""
-    path = STUDIO / "studio.json"
+def _studio_zooms(img: Image.Image, g: dict) -> list[tuple[str, Image.Image]]:
+    """Face zoom (under the eyes) and hair-side zoom (outline, glints), from the file's guides."""
+    hh = g["chin_y"] - g["top_y"]
+    face = img.crop(tuple(round(c) for c in (g["eye_x"] - 0.42 * hh, g["top_y"] + 0.18 * hh,
+                                             g["eye_x"] + 0.42 * hh, g["chin_y"] + 0.02 * hh)))
+    side = img.crop(tuple(round(c) for c in (max(0, g["eye_x"] - 0.95 * hh), g["top_y"] + 0.15 * hh,
+                                             g["eye_x"] - 0.2 * hh, min(img.height, g["chin_y"] + 0.45 * hh))))
+    out = []
+    for name, im in (("face", face), ("hair side", side)):
+        if im.width > 2 and im.height > 2:
+            out.append((name, im.resize((STUDIO_FACE_W, round(im.height * STUDIO_FACE_W / im.width)), Image.LANCZOS)))
+    return out
+
+
+def previews_section() -> str:
+    """The customer's watermarked preview (what the browser gets before payment): the one a
+    phone test was SERVED (copied from storage as <photo>__served.jpg), and the worker's
+    compute() now with DEMO_STUDIO off and on (scripts/preview_debug.py)."""
+    path = PREVIEWS / "previews.json"
     if not path.exists():
-        return "<p class='miss'>Demo studio mode: not run (python scripts\\studio_debug.py).</p>"
-    from engine import config      # the current default strength, to mark it
+        return "<p class='miss'>Customer previews: not run (python scripts/preview_debug.py).</p>"
     data = json.loads(path.read_text(encoding="utf-8"))
-    names = ["normal"] + list(config.STUDIO_RETOUCH_STRENGTHS)
-    head = "".join(f"<th>{'Normal in-passport file' if n == 'normal' else 'Studio: ' + n}"
-                   f"{' (current default)' if n == config.STUDIO_RETOUCH else ''}</th>" for n in names)
+    cols = [("served", "Served to the phone (before)"), ("normal", "Now: DEMO_STUDIO off"),
+            ("studio", "Now: DEMO_STUDIO on")]
     rows = []
-    for photo, variants in data.items():
-        g = variants.get("normal", next(iter(variants.values())))["guides"]
+    for photo, modes in data.items():
         cells = [f"<td><b>{html.escape(photo)}</b></td>"]
-        for n in names:
-            v = variants.get(n)
-            f = STUDIO / f"{photo}__{n}.png"
-            if v is None or not f.exists():
-                cells.append("<td class='miss'>-</td>")
+        for key, _ in cols:
+            f = PREVIEWS / f"{photo}__{key}.jpg"
+            if not f.exists():
+                cells.append("<td class='miss'>not available</td>")
                 continue
             img = Image.open(f).convert("RGB")
             full = img.resize((round(img.width * STUDIO_H / img.height), STUDIO_H), Image.LANCZOS)
-            vg = v["guides"]
-            # Face box from this file's own guides (framing differs between normal and studio).
-            hh = vg["chin_y"] - vg["top_y"]
-            fx0, fx1 = vg["eye_x"] - 0.42 * hh, vg["eye_x"] + 0.42 * hh
-            fy0, fy1 = vg["top_y"] + 0.18 * hh, vg["chin_y"] + 0.02 * hh
-            face = img.crop(tuple(round(c) for c in (fx0, fy0, fx1, fy1)))
-            face = face.resize((STUDIO_FACE_W, round(face.height * STUDIO_FACE_W / face.width)), Image.LANCZOS)
-            r = v.get("retouch") or {}
-            nums = [("verdict", v["verdict"]), ("head % of height", v["head_pct"])]
-            if r:
-                nums += [("skin brighter (L*, capped)", f"{min(r.get('skin_dL_wanted', 0), r.get('skin_dL_max', 0)):.1f}"
-                          f" of max {r.get('skin_dL_max')}"),
-                         ("under-eye lift, peak L*", r.get("under_eye_lift_L"))]
+            v = modes.get(key) or {}
+            g = v.get("guides") or {}
+            nums = []
+            if v:
+                nums = [("verdict", v["verdict"]), ("output", v.get("output")),
+                        ("rule head %", v.get("rule_head_pct")),
+                        ("space above hair, % of height", round(100 * g["top"], 1) if "top" in g else "?"),
+                        ("head, % of height", round(100 * (g["chin"] - g["top"]), 1) if g else "?"),
+                        ("studio notice", "yes" if v.get("studio_notice") else "no")]
             table = "".join(f"<tr><td>{k}</td><td>{html.escape(str(val))}</td></tr>" for k, val in nums)
-            cells.append(f"<td><img src='{b64(full, 'JPEG')}' height='{STUDIO_H}' onclick='zoom(this)' alt='{n}'>"
-                         f"<div class='z'><div>face<img src='{b64(face, 'JPEG')}' onclick='zoom(this)' alt='face'></div></div>"
+            cells.append(f"<td><img src='{b64(full, 'JPEG')}' height='{STUDIO_H}' onclick='zoom(this)' alt='{key}'>"
                          f"<table class='s'>{table}</table></td>")
         rows.append("<tr>" + "".join(cells) + "</tr>")
-    return ("<h2>Demo studio mode: pick a retouch strength</h2>"
-            "<p>Studio portrait framing (head aimed at 57.5 % of the height, 6 % space above the hair, face "
-            "centred, same 630 x 810 px), retouch, pure white background with a crisp edge. A DEMO look: not for "
-            "official documents. If a photo ends just under the chest, the head is made larger (up to 70 %) "
-            "instead of white below. The skin-brightness cap keeps the complexion: shadows are lifted, skin is not "
-            "lightened. Tell me light, medium or strong: it becomes STUDIO_RETOUCH.</p>"
+    head = "".join(f"<th>{html.escape(c[1])}</th>" for c in cols)
+    return ("<h2>Customer previews (watermarked, before payment)</h2>"
+            "<p>What the browser shows before payment, made by the worker's own <code>compute()</code>. "
+            "<b>Served</b>: the preview the evening phone test got. It was made by a worker that had been "
+            "running since before the latest code and without studio mode, with the in-passport rule as the "
+            "database has it (80-85 % head, admin-edited, so the rule file's change did not reach it). "
+            "<b>Now</b>: the same photo and rule; normal mode keeps at least 8 % of the height above the hair; "
+            "studio mode gives the preview the studio framing and the studio finish, watermark on top.</p>"
+            f"<table><tr><th>photo</th>{head}</tr>{''.join(rows)}</table>")
+
+
+def studio_section() -> str:
+    """Demo studio mode, medium: the normal in-passport file, medium BEFORE this round of
+    fixes (eval/edge_debug/studio/before/) and medium now, each with face and hair zooms
+    (from scripts/studio_debug.py)."""
+    path = STUDIO / "studio.json"
+    if not path.exists():
+        return "<p class='miss'>Demo studio mode: not run (python scripts/studio_debug.py).</p>"
+    from engine import config      # the current default strength
+    data = json.loads(path.read_text(encoding="utf-8"))
+    before = json.loads((STUDIO / "before" / "studio.json").read_text(encoding="utf-8")) \
+        if (STUDIO / "before" / "studio.json").exists() else {}
+    strength = config.STUDIO_RETOUCH
+    cols = [("Normal in-passport file", STUDIO, "normal", data),
+            (f"Studio {strength}: before", STUDIO / "before", strength, before),
+            (f"Studio {strength}: after (now)", STUDIO, strength, data)]
+    head = "".join(f"<th>{html.escape(c[0])}</th>" for c in cols)
+    rows = []
+    for photo in data:
+        cells = [f"<td><b>{html.escape(photo)}</b></td>"]
+        for _, folder, name, src in cols:
+            v = src.get(photo, {}).get(name)
+            f = folder / f"{photo}__{name}.png"
+            if v is None or not f.exists():
+                cells.append("<td class='miss'>not made then</td>")
+                continue
+            img = Image.open(f).convert("RGB")
+            full = img.resize((round(img.width * STUDIO_H / img.height), STUDIO_H), Image.LANCZOS)
+            zooms = "".join(f"<div>{n}<img src='{b64(z, 'JPEG')}' onclick='zoom(this)' alt='{n}'></div>"
+                            for n, z in _studio_zooms(img, v["guides"]))
+            r = v.get("retouch") or {}
+            nums = [("verdict", v["verdict"]), ("head % of height", v["head_pct"])]
+            if v.get("mask_model", "birefnet-portrait-int8") != "birefnet-portrait-int8":
+                nums.append(("mask", f"{v['mask_model']} (BiRefNet ran out of memory)"))
+            if r:
+                if "cast_db" in r:
+                    nums += [("face L* in / brightening (1 = full)", f"{r['skin_L_in']} / {r['bright_lift_scale']}"),
+                             ("cool cast fixed, b* added to skin", r["cast_db"]),
+                             ("blue taken out of the hair (share)", r.get("hair_blue_removed")),
+                             ("black point moved, L*", r["black_dL"])]
+                nums.append(("under-eye lift, peak L*", r.get("under_eye_lift_L")))
+                hair = r.get("hair") or {}
+                if hair:
+                    nums += [("hair: gaps filled / frizz removed px", f"{hair['filled_px']} / {hair['removed_px']}"),
+                             ("old wall in hair removed px", hair["glint_px"])]
+            table = "".join(f"<tr><td>{k}</td><td>{html.escape(str(val))}</td></tr>" for k, val in nums)
+            cells.append(f"<td><img src='{b64(full, 'JPEG')}' height='{STUDIO_H}' onclick='zoom(this)' alt='{name}'>"
+                         f"<div class='z'>{zooms}</div><table class='s'>{table}</table></td>")
+        rows.append("<tr>" + "".join(cells) + "</tr>")
+    return (f"<h2>Demo studio mode ({html.escape(strength)}): before / after</h2>"
+            "<p>Studio portrait framing and retouch on pure white: a DEMO look, not for official documents. "
+            "<b>Before</b>: the previous round (neat hair, soft edge). <b>After</b>, for indoor evening light: "
+            "a face that is already bright is not brightened further; a black point (the darkest 1 % of the "
+            "person towards L* 10, the face spared) and contrast around the face's own brightness, so it is not "
+            "flat; a cool / blue cast on the skin turned back to a warm hue, and that share of the blue taken "
+            "out of the hair (a blue scarf stays blue); eye whites clean, never blue; 8 % of the height above "
+            "the hair (was 6 %). Well-lit photos get none of the light fixes (0 in the numbers). "
+            "Click any image to enlarge.</p>"
             f"<table><tr><th>photo</th>{head}</tr>{''.join(rows)}</table>")
 
 
@@ -228,6 +297,7 @@ def main(argv: list[str] | None = None) -> int:
            "The background stays exactly the rule's colour. Same zoom boxes before and after. "
            "<b>change x8</b> = where the finish changed the hair edge (|after - before| x 8, white = more): "
            "grain and edge softening show as a speckled band along the outline.</p>",
+           previews_section(),
            studio_section(),
            "<h2>Background edges and studio finish</h2>",
            "<table><tr><th>photo</th>" + "".join(f"<th>{html.escape(r[2])}</th>" for r in RUNS)

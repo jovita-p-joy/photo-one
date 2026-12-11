@@ -314,6 +314,12 @@ HEAD_DISAGREE_SCALE = 0.5
 # over above + below the head is split: this share goes above the head top, the rest below
 # the chin. 0.42 puts slightly less space above than below, like official sample photos.
 HEAD_TOP_MARGIN_SHARE = 0.42
+# Never cut the hair top: whatever the split above gives, at least this % of the output
+# height stays clear above the head top (the box moves up; below the chin there is room,
+# as no document's head range goes near 100 %). Studio framing has its own margin. 8 %: with
+# an 80-85 % head (in-passport as edited in the admin panel) the split gave ~7 %, and a
+# bright hair top on white then looked cut off. Only head targets above ~81 % are affected.
+CROP_MIN_HEADROOM_PCT = 8.0
 # Straighten (rotate so the eyes are level) only if the eye-line roll is at least this many
 # degrees, and only for documents with edits_allowed. Smaller tilts are left alone: rotating
 # resamples the whole photo for no visible gain.
@@ -465,18 +471,59 @@ BG_COLOUR_FAMILIES: dict[str, dict[str, float]] = {
 # rather than leaving white below the photo's bottom edge; the report shows the head %.
 STUDIO_HEAD_PCT = (55.0, 60.0)
 STUDIO_HEAD_PCT_MAX = 70.0
-STUDIO_TOP_MARGIN_PCT = 6.0
+# 8 % (was 6 %): on pure white a bright hair top (a ceiling light on the hair) read as cut off.
+STUDIO_TOP_MARGIN_PCT = 8.0
 STUDIO_BACKGROUND = "#FFFFFF"
-# Crisp edge: alpha in the edge band pushed away from 0.5 by this factor (1 = unchanged), so
-# the faint fringe of half-transparent pixels goes. No light wrap, no edge softening.
-STUDIO_EDGE_CONTRAST = 1.3
+# Edge on white like a studio "pass" photo: a soft natural edge (the photo-matched softening
+# of the normal finish, plus the neat hair outline below) and a light wrap of white on the
+# outer edge, STUDIO_WRAP_STRENGTH. No grey or white fringe: edge colours (alpha below
+# STUDIO_EDGE_SOLID_ALPHA) are taken from the solid person just inside (average within
+# STUDIO_EDGE_COLOUR_SIGMA_FACE face widths), never from the old wall.
+STUDIO_WRAP_STRENGTH = 0.10
+STUDIO_EDGE_SOLID_ALPHA = 0.95
+STUDIO_EDGE_COLOUR_SIGMA_FACE = 0.02
+# Neat hair silhouette (hair only: where hair-coloured pixels are dense, never the face, ears
+# or clothes). Opening with a disk of STUDIO_HAIR_OPEN_FACE face widths removes frizz and
+# loose curls at the outline; closing with STUDIO_HAIR_CLOSE_FACE fills the see-through gaps
+# between curls (and holes enclosed by hair are filled); the outline is then smoothed with
+# a blur of STUDIO_HAIR_SMOOTH_FACE and given a soft edge of STUDIO_HAIR_EDGE_FACE.
+# Hair-coloured: within STUDIO_HAIR_COLOUR_DIST (Lab) of the solid hair's median colour;
+# hair region: their density (blur STUDIO_HAIR_REGION_SIGMA_FACE) at least
+# STUDIO_HAIR_REGION_MIN. Old wall kept in the mask (glints, a patch in the curls below the
+# chin): nearly grey (chroma below STUDIO_GLINT_MAX_CHROMA), STUDIO_GLINT_MIN_DL lighter
+# than the hair and at least STUDIO_WALL_MIN_L, reaching the real background within
+# STUDIO_WALL_TOUCH_FACE, bordered by hair and not too big (so a white top or a white pattern
+# on dark clothes stays): it becomes background. Small gaps are then closed with hair; big
+# removed areas stay open (white), as a real gap between curls does.
+STUDIO_HAIR_OPEN_FACE = 0.015
+STUDIO_HAIR_CLOSE_FACE = 0.05
+STUDIO_HAIR_SMOOTH_FACE = 0.012
+STUDIO_HAIR_HOLE_MAX_FACE = 0.06    # holes up to (this x face width)^2 px are filled
+STUDIO_HAIR_EDGE_FACE = 0.004
+STUDIO_HAIR_COLOUR_DIST = 22.0
+STUDIO_HAIR_REGION_SIGMA_FACE = 0.04
+STUDIO_HAIR_REGION_MIN = 0.35
+STUDIO_GLINT_MIN_DL = 15.0
+STUDIO_GLINT_MAX_CHROMA = 10.0      # Lab chroma: the wall is nearly grey, skin highlights are warm
+STUDIO_WALL_MIN_L = 40.0            # and at least this light (L*)
+STUDIO_WALL_TOUCH_FACE = 0.015      # a wall area must reach the real background within this
+STUDIO_WALL_HAIR_BORDER = 0.6       # ... and be bordered by hair (share of its person border)
+STUDIO_WALL_PASSES = 4              # wall behind one strand reaches the background on the next pass
+STUDIO_WALL_MAX_FACE = 0.5          # ... and be at most (this x face width)^2 px: a white top
+                                    # with hair falling over it is bigger and stays
+STUDIO_FACE_PROTECT_FACE = 0.06     # face hull grown by this (ears, sideburns): never changed
 # Retouch strengths shown side by side in eval/quality.html; STUDIO_RETOUCH is the default.
 # smooth:       skin smoothing (edge-preserving), 0-1. Never on eyes, brows, lips, hair.
 # texture_keep: share of the fine skin texture (pores) put back after smoothing (not plastic).
 # face_light:   share of the face's shadow (below its 75th-percentile light) lifted, 0-1.
 # bright:       face brightness lift, share of the way to white (L*), highlights roll off.
-# under_eye:    share of the gap to the cheek's brightness lifted under each eye.
-# contrast:     S-curve on brightness (whole person). clarity: local contrast (less on skin).
+# under_eye:    share of the gap to the surrounding skin's brightness lifted under each eye
+#               (never brighter than that skin; ~1/3 of the first version, which showed as
+#               light patches).
+# black:        share of the black-point move made (see STUDIO_BLACK_* below).
+# contrast:     S-curve on brightness (whole person), pivoting on the face's own median
+#               brightness (the face keeps its level; a dark face is not darkened further).
+# clarity:      local contrast (less on skin).
 # eye_white:    redness / yellowness taken out of the eye whites, and a small lift.
 # warmth:       Lab units added to the skin's a* (x0.6) and b*.
 # vibrance:     chroma boost for muted colours (clothes, eyes), x0.25 on skin.
@@ -484,16 +531,47 @@ STUDIO_EDGE_CONTRAST = 1.3
 #               light / under-eye lift is scaled down to fit. Shadows are lifted, the
 #               complexion is not lightened.
 STUDIO_RETOUCH_STRENGTHS = {
-    "light":  {"smooth": 0.45, "texture_keep": 0.55, "face_light": 0.35, "bright": 0.04, "under_eye": 0.35,
-               "contrast": 0.08, "clarity": 0.10, "eye_white": 0.35, "warmth": 0.6, "vibrance": 0.10,
+    "light":  {"smooth": 0.45, "texture_keep": 0.55, "face_light": 0.35, "bright": 0.04, "under_eye": 0.12,
+               "black": 0.6, "contrast": 0.10, "clarity": 0.10, "eye_white": 0.35, "warmth": 0.6, "vibrance": 0.10,
                "max_skin_dL": 3.0},
-    "medium": {"smooth": 0.65, "texture_keep": 0.45, "face_light": 0.55, "bright": 0.07, "under_eye": 0.55,
-               "contrast": 0.12, "clarity": 0.16, "eye_white": 0.55, "warmth": 1.0, "vibrance": 0.18,
+    "medium": {"smooth": 0.65, "texture_keep": 0.45, "face_light": 0.55, "bright": 0.07, "under_eye": 0.18,
+               "black": 0.8, "contrast": 0.14, "clarity": 0.16, "eye_white": 0.55, "warmth": 1.0, "vibrance": 0.18,
                "max_skin_dL": 5.0},
-    "strong": {"smooth": 0.85, "texture_keep": 0.35, "face_light": 0.75, "bright": 0.10, "under_eye": 0.75,
-               "contrast": 0.16, "clarity": 0.22, "eye_white": 0.75, "warmth": 1.5, "vibrance": 0.25,
+    "strong": {"smooth": 0.85, "texture_keep": 0.35, "face_light": 0.75, "bright": 0.10, "under_eye": 0.25,
+               "black": 1.0, "contrast": 0.18, "clarity": 0.22, "eye_white": 0.75, "warmth": 1.5, "vibrance": 0.25,
                "max_skin_dL": 7.0},
 }
+# Studio tone (all strengths; it corrects the light, it is not a retouch), after smoothing:
+# - No brightening of a face that is already bright: the face-light and brightness lifts are
+#   scaled by 1 at a face median L* of STUDIO_BRIGHT_FACE_L[0] or darker, down to 0 at
+#   STUDIO_BRIGHT_FACE_L[1] or brighter.
+# - Cast: natural skin has a warm hue. If the clear skin's median b* (yellowness) is below
+#   max(STUDIO_SKIN_MIN_B, a* x STUDIO_SKIN_B_PER_A) (cool / blue light, e.g. evening window
+#   light indoors), b* is raised by the gap, at most STUDIO_CAST_MAX_DB, on the whole person
+#   (it is the light's cast), less on dark pixels (black hair does not turn brown).
+# - Black point: the person's darkest STUDIO_BLACK_PERCENTILE % (hair, pupils) is taken
+#   down towards L* STUDIO_BLACK_L, by at most STUDIO_BLACK_MAX_DL (x the strength's
+#   "black"), rolling off to no change STUDIO_BLACK_PIVOT_DL above it; on skin only
+#   STUDIO_BLACK_SKIN_SHARE of that (the face is not darkened). Removes the flat, grey look.
+# - Eye whites: their b* is pulled to STUDIO_EYE_WHITE_B (clean, never blue); a blue tint
+#   is removed fully at every strength, yellowness by the strength's eye_white.
+STUDIO_BRIGHT_FACE_L = (58.0, 70.0)
+STUDIO_SKIN_MIN_B = 9.0
+STUDIO_SKIN_B_PER_A = 0.85          # b*/a* = tan(40 deg): hue angle of 40 deg at least
+STUDIO_CAST_MAX_DB = 8.0
+STUDIO_BLACK_PERCENTILE = 1.0
+STUDIO_BLACK_L = 10.0
+STUDIO_BLACK_MAX_DL = 14.0
+STUDIO_BLACK_PIVOT_DL = 35.0
+STUDIO_BLACK_SKIN_SHARE = 0.35
+STUDIO_EYE_WHITE_B = 1.5
+# Blue cast on the hair / head covering (above the chin, not skin): when the skin needed a
+# cast shift, that share of STUDIO_CAST_MAX_DB, x STUDIO_GLARE_FIX, of the blue (b* < 0) is
+# taken out; fully in highlights (L* >= STUDIO_GLARE_FULL_L, reflections of the light), down
+# to STUDIO_GLARE_DARK_SHARE of it in the darks. Part of the way only: a blue scarf stays blue.
+STUDIO_GLARE_FIX = 0.9
+STUDIO_GLARE_FULL_L = 70.0
+STUDIO_GLARE_DARK_SHARE = 0.4
 STUDIO_RETOUCH = "medium"   # PROVISIONAL: replaced by the strength picked in quality.html
 # Sizes in face widths: smoothing radius, pore-texture blur, face-light blur, under-eye depth.
 STUDIO_SMOOTH_RADIUS_FACE = 0.03

@@ -960,3 +960,49 @@ a separate switch, verified against its own framing numbers, and the report carr
 `studio_notice`. The skin cap exists because brightening the skin itself would lighten the
 customer's complexion, which is not "natural" retouching. No new dependency (OpenCV only).
 
+
+## 2026-12-09 — Studio mode: soft edge + wrap, neat hair silhouette, old wall out, gentle under-eye
+**What:** after feedback on the medium look. (1) Under-eye lift cut to about a third
+(0.12 / 0.18 / 0.25) and only towards the per-pixel surrounding cheek, `max(surround - L, 0)`,
+with a soft band: it can never be brighter than the skin around it. (2) The crisp edge is
+gone: the normal photo-matched soft edge plus a light wrap (`STUDIO_WRAP_STRENGTH`), and
+`clean_edge_colours` takes the colour of the semi-transparent edge from the solid hair inside,
+so no grey or white fringe from the old wall. (3) `neat_hair` (before the retouch), only in the
+hair region (dense hair-coloured pixels) and never near the face hull: the outline is opened
+(loose frizz off), closed and smoothed; small holes between curls are filled with the local
+hair colour. (4) Old wall kept by the mask (glints, the patch below the chin): grey (low
+chroma), clearly lighter than the hair, reaching the real background (repeated passes, so wall
+behind one strand is found next), bordered by hair, and not bigger than (0.5 x face width)^2,
+becomes background. A big removed area stays open (white) rather than painted as a flat blob.
+**Why:** the light patches came from lifting towards a cheek level that was brighter than the
+skin right next to the band. The wall test uses colour, not closeness to the wall's median,
+because wall seen through curls is shaded by them (48-85 L* on the phone photo). The touch,
+hair-border and size tests keep white shirts and white patterns on dark clothes (enclosed by
+fabric, or bordered by skin) untouched. Not a helmet: inside the hair nothing is repainted,
+only outline and holes change. No new dependency.
+
+## 2026-12-09 — Phone test (evening light): studio previews, headroom, studio tone, clean demo restart
+**What:** (1) The preview the phone got was not studio: `compute()` already makes previews from
+the studio output, but the job ran on a worker started before the latest code and without
+`DEMO_STUDIO`. `demo_up.ps1` now first stops every earlier demo window and any API / worker /
+site of this project (by its `.venv` python and frontend path, with child processes), waits for
+the ports, and after start checks `/health`'s new `demo_studio` against `-Studio`; the worker
+logs "demo studio mode: ON / off" at start. (2) Headroom: the normal crop keeps at least
+`CROP_MIN_HEADROOM_PCT` = 8 % of the height above the hair (only head targets above ~81 % are
+affected); studio top margin 6 → 8 %. (3) Studio tone, after smoothing: no brightening of a face
+already bright (`STUDIO_BRIGHT_FACE_L`); a cool cast on the skin is turned back to a warm hue
+(b* raised to max(9, 0.85 a*), capped), and the same share of blue is taken out of the hair /
+head covering, more in highlights; a black point (darkest 1 % towards L* 10, the face and lips
+mostly spared); S-curve contrast pivoting on the face's own median; eye whites' b* pulled to
++1.5, a blue tint fully at every strength. All weights use the smooth (feathered) skin zone.
+**Why:** on the evening photo the wall was warm (lamp) and the face cool (window): the wall-based
+white balance made the face bluer (skin b* 2, eye whites b* -6) and the darkest person pixels
+were L* 29 (flat). Per-pixel skin weights showed as blotches on the chest and lines at the
+hairline, hence the feathered zone. The cast fix is on skin only because with mixed light a
+whole-person shift turned a grey top beige. Hair blue is judged from the skin's cast, not from
+the hair's own colour: under that light even the darkest hair was blue (b* -18), so colour alone
+cannot tell blue-lit hair from a blue scarf; taking out only that share keeps a scarf blue. The
+contrast pivot moved off mid-grey because it darkened every dark-skinned face. Also found: the
+dev database's in-passport rule was admin-edited (5 Dec), so the database owns it and orders
+still get 80-85 % heads, not the rule file's 70-80 %. Not changed here (admin edits win by
+design). No new dependency.

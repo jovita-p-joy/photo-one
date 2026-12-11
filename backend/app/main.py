@@ -68,7 +68,9 @@ app.include_router(admin_router.router)
 
 
 @app.get("/health")
-def health() -> dict[str, str]:
+def health() -> dict[str, str | bool]:
     # Looked up via the module so tests can monkeypatch database.check_database.
     db_ok = database.check_database()
-    return {"status": "ok", "database": "ok" if db_ok else "error"}
+    # demo_studio: lets scripts/demo_up.ps1 check the API really started in the mode asked for.
+    return {"status": "ok", "database": "ok" if db_ok else "error",
+            "demo_studio": get_settings().demo_studio}

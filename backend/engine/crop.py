@@ -164,6 +164,8 @@ def compute_crop(face: FaceMeasurement, head: HeadTop, document: Document, outpu
             target_pct = min(target_pct + 0.5, pct_max)
     else:
         y0 = top_y - config.HEAD_TOP_MARGIN_SHARE * (crop_h - head_px)
+        # Never cut the hair top: at least CROP_MIN_HEADROOM_PCT of the height above it.
+        y0 = min(y0, top_y - config.CROP_MIN_HEADROOM_PCT / 100 * crop_h)
     x0 = eye_x - crop_w / 2
     x0 = _fit_axis(x0, crop_w, img_w)
     y0 = _fit_axis(y0, crop_h, img_h)

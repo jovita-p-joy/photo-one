@@ -156,17 +156,75 @@ def _norm_blur(x: np.ndarray, w: np.ndarray, sigma: float) -> np.ndarray:
     return num / np.maximum(den, 1e-6)
 
 
+def bright_face_scale(skin_L: float) -> float:
+    """1 for a face that is not bright, falling to 0 for an already bright one
+    (STUDIO_BRIGHT_FACE_L): the lifts must not wash out a well-lit face."""
+    lo, hi = config.STUDIO_BRIGHT_FACE_L
+    return float(np.clip((hi - skin_L) / (hi - lo), 0.0, 1.0))
+
+
+def cast_shift(skin_a: float, skin_b: float) -> float:
+    """b* to add so the skin's hue is warm enough (STUDIO_SKIN_MIN_B / STUDIO_SKIN_B_PER_A),
+    capped at STUDIO_CAST_MAX_DB; 0 when the skin is already warm. A blue / cool light lowers
+    b* (yellowness), so the skin looks grey-pink; this puts the warmth back."""
+    want = max(config.STUDIO_SKIN_MIN_B, config.STUDIO_SKIN_B_PER_A * skin_a)
+    return float(np.clip(want - skin_b, 0.0, config.STUDIO_CAST_MAX_DB))
+
+
+def cool_glare_fix(lab: np.ndarray, region: np.ndarray, cast_db: float) -> float:
+    """Blue cast of a cool light (a window, a daylight lamp) on the hair, in place.
+
+    The skin's cast shift `cast_db` says how cool the light was (0: not cool, nothing done).
+    That share of the cap (cast_db / STUDIO_CAST_MAX_DB, x STUDIO_GLARE_FIX) of the blue
+    (b* below 0) is taken out of `region` (hair / head covering, 0-1), fully in highlights
+    (L* from STUDIO_GLARE_FULL_L up, where reflections carry the light's colour), down to
+    STUDIO_GLARE_DARK_SHARE of it in the darks. Only blue pixels move, and only part of the
+    way, so a blue head covering stays blue: it just loses the light's cast, like the skin.
+    Returns the share removed in highlights."""
+    share = config.STUDIO_GLARE_FIX * float(np.clip(cast_db / config.STUDIO_CAST_MAX_DB, 0.0, 1.0))
+    if share <= 0:
+        return 0.0
+    L, b = lab[..., 0], lab[..., 2]
+    by_light = np.clip(L / config.STUDIO_GLARE_FULL_L, config.STUDIO_GLARE_DARK_SHARE, 1.0)
+    lab[..., 2] = b - share * by_light * region * np.minimum(b, 0.0)
+    return share
+
+
+def black_point(L: np.ndarray, person: np.ndarray, skin: np.ndarray, share: float) -> tuple[np.ndarray, float]:
+    """Darkest part of the person (hair, pupils) taken down towards STUDIO_BLACK_L: a flat
+    photo (dim light, haze) has no real black. Curve: L - d * g, with g = 1 at the old black
+    point and below, ((pivot - L) / (pivot - black))^1.5 between, 0 from the pivot up; it is
+    increasing in L for any d (each term rises with L), so tones never swap order. On skin
+    only STUDIO_BLACK_SKIN_SHARE of it. Returns (L, d)."""
+    on = person > 0.95
+    if on.sum() < 50:
+        return L, 0.0
+    black = float(np.percentile(L[on], config.STUDIO_BLACK_PERCENTILE))
+    d = share * float(np.clip(black - config.STUDIO_BLACK_L, 0.0, config.STUDIO_BLACK_MAX_DL))
+    if d <= 0:
+        return L, 0.0
+    pivot = black + config.STUDIO_BLACK_PIVOT_DL
+    g = np.clip((pivot - L) / (pivot - black), 0.0, 1.0) ** 1.5
+    # `skin` here also carries the lips (see retouch): they are not to turn dark either.
+    weight = person * (1.0 - (1.0 - config.STUDIO_BLACK_SKIN_SHARE) * skin)
+    return np.maximum(L - d * g * weight, 0.0), d
+
+
 def retouch(fg: np.ndarray, alpha: np.ndarray, face: FaceData, offset: tuple[int, int],
             strength: str) -> tuple[np.ndarray, dict]:
     """The studio retouch of the person's colours `fg` (RGB 0-1, float32, crop-box sized).
 
     1. skin smoothing: self-guided filter, then part of the fine texture put back; skin only
        (eyes, brows, lips, hair never touched).
+    1b. light correction: a cool / blue cast taken out (skin back to a warm hue), and a black
+       point (no flat, grey look).
     2. even, brighter face light: the face's own shadows lifted towards its 75th-percentile
-       light (large-scale only), then a brightness lift that rolls off in the highlights.
-    3. under-eye shadows lifted towards the cheek below.
-    4. gentle S-curve contrast and clarity (local contrast), clarity weaker on skin.
-    5. eye whites: less red / yellow, a little lighter.
+       light (large-scale only), then a brightness lift that rolls off in the highlights;
+       both less, down to none, on a face that is already bright.
+    3. under-eye shadows lifted towards the skin around them.
+    4. gentle S-curve contrast around the face's own brightness, and clarity (local
+       contrast), clarity weaker on skin.
+    5. eye whites: clean (never blue), less red / yellow, a little lighter.
     6. warm, natural skin colour; 7. vibrance (muted colours more than strong ones).
     Returns (new fg, report).
     """
@@ -189,49 +247,79 @@ def retouch(fg: np.ndarray, alpha: np.ndarray, face: FaceData, offset: tuple[int
     fg = np.clip(fg + k * (smooth - fg), 0.0, 1.0)
     lab = cv2.cvtColor(fg, cv2.COLOR_RGB2LAB)
     L = lab[..., 0]
+    lit = skin > 0.5
+    has_skin = lit.sum() > 50
+    skin_L = float(np.median(L[lit])) if has_skin else 50.0
+
+    # The skin as a SMOOTH zone (feathered over 0.03 face widths) for the steps below: the
+    # per-pixel skin weight is noisy, and a tone change that follows it shows as blotches
+    # and thin lines (at the hairline).
+    skin_wide = _feather((skin > 0.3).astype(np.float32), 0.03 * fw) * person
+
+    # 1b. light correction. Cast: a b* shift on the skin zone: with mixed light (cool window
+    #     on the face, warm lamp on the clothes) shifting the whole person would turn a grey
+    #     top beige. Less on dark skin (shadows would turn olive), as a white balance does.
+    db = cast_shift(float(np.median(lab[..., 1][lit])), float(np.median(lab[..., 2][lit]))) if has_skin else 0.0
+    if db > 0:
+        lab[..., 2] += db * skin_wide * np.clip(L / max(skin_L, 1.0), 0.5, 1.0)
+    #     Blue cast on the hair / head covering: solid, outside the skin zone, not a feature,
+    #     above the chin (smooth weights, so no line where it meets the skin).
+    chin_y = int(round(face.key_points.chin.y - offset[1]))
+    hair_region = (alpha > 0.95) * (1.0 - skin_wide) * (1.0 - _feather(feats, 0.01 * fw))
+    hair_region[max(0, chin_y):, :] = 0.0
+    glare_b = cool_glare_fix(lab, hair_region.astype(np.float32), db)   # share of the hair's blue taken out
+    lips = _feather(_poly((h, w), _pts(face, LIPS, offset)), max(1.0, 0.01 * fw))
+    L, black_dl = black_point(L, person, np.maximum(skin_wide, lips), p["black"])
+    skin_L_after_black = float(np.median(L[lit])) if has_skin else skin_L
 
     L0 = L.copy()
-    # 2. even, bright face light (skin and a soft margin around it)
-    skin_wide = _feather((skin > 0.3).astype(np.float32), 0.03 * fw) * person
-    lit = skin > 0.5
-    if lit.sum() > 50:
+    # 2. even, bright face light (skin and a soft margin around it: skin_wide)
+    # Measured on the face as it came in (before the black point): "already bright" means
+    # the photo's light, not our curve.
+    light_scale = bright_face_scale(skin_L)
+    if has_skin:
         illum = _norm_blur(L, lit.astype(np.float32), config.STUDIO_LIGHT_SIGMA_FACE * fw)
         ref = float(np.percentile(illum[lit], 75))
-        L = L + p["face_light"] * np.maximum(ref - illum, 0.0) * skin_wide
-    L = L + p["bright"] * (100.0 - L) * skin_wide
+        L = L + light_scale * p["face_light"] * np.maximum(ref - illum, 0.0) * skin_wide
+    L = L + light_scale * p["bright"] * (100.0 - L) * skin_wide
 
-    # 3. under the eyes: lift towards the cheek's brightness just below
+    # 3. under the eyes: lift towards the SURROUNDING skin's brightness, per pixel (an average
+    #    of clear skin outside the band, so the lift never makes it brighter than the skin
+    #    around it), with a very soft blend (no visible patch).
     depth = config.STUDIO_UNDER_EYE_DEPTH_FACE * fw
     under_lift = 0.0
+    eyes = np.zeros((h, w), np.uint8)
+    bands = np.zeros((h, w), np.uint8)
     for lid, eye in ((LOWER_LID_RIGHT, EYE_RIGHT), (LOWER_LID_LEFT, EYE_LEFT)):
         pts = _pts(face, lid, offset)
-        # The band from the lower lid down by `depth`; the cheek reference a little below it.
-        band = _poly((h, w), np.vstack([pts, (pts + [0, depth])[::-1]]))
-        cheek = _poly((h, w), np.vstack([pts + [0, 1.4 * depth], (pts + [0, 2.2 * depth])[::-1]])).astype(bool)
-        cheek &= skin > 0.5
-        if cheek.sum() < 10:
-            continue
-        target = float(np.median(L[cheek]))
-        # Soft band, but never on the eye itself.
-        m = _feather(band, 0.25 * depth) * (1.0 - _feather(_poly((h, w), _pts(face, eye, offset)), 1.0))
-        gap = np.maximum(target - L, 0.0)
-        L = L + p["under_eye"] * gap * m
-        under_lift = max(under_lift, float((p["under_eye"] * gap * m).max()))
+        bands |= _poly((h, w), np.vstack([pts, (pts + [0, depth])[::-1]]))   # lid down by `depth`
+        eyes |= _poly((h, w), _pts(face, eye, offset))
+    if bands.any() and p["under_eye"] > 0:
+        around = ((skin > 0.5) & ~cv2.dilate(bands, np.ones((3, 3), np.uint8), iterations=2).astype(bool)
+                  & ~eyes.astype(bool)).astype(np.float32)
+        surround = _norm_blur(L, around, 0.8 * depth)
+        m = _feather(bands, 0.5 * depth) * (1.0 - _feather(eyes, 0.1 * depth)) * (skin > 0.2)
+        lift = p["under_eye"] * np.maximum(surround - L, 0.0) * m
+        L = L + lift
+        under_lift = float(lift.max())
 
     # Skin-tone guard: the light steps may brighten the skin overall by at most max_skin_dL
     # (median over clear skin); a larger rise is scaled down. Lifting shadows is the goal,
     # lightening someone's complexion is not.
     skin_dl = 0.0
-    if lit.sum() > 50:
+    if has_skin:
         skin_dl = float(np.median((L - L0)[lit]))
         if skin_dl > p["max_skin_dL"]:
             L = L0 + (L - L0) * (p["max_skin_dL"] / skin_dl)
             under_lift *= p["max_skin_dL"] / skin_dl
 
-    # 4. contrast (S-curve on L) and clarity (local contrast; weaker on skin)
+    # 4. contrast (S-curve on L) and clarity (local contrast; weaker on skin). The S-curve
+    #    pivots on the face's median: tones above it get lighter, below darker, the face's
+    #    own level stays (a pivot at mid-grey would darken every dark-skinned face).
     x = np.clip(L / 100.0, 0.0, 1.0)
     mid = 1.0 - np.abs(2.0 * x - 1.0)                     # 1 at mid-grey, 0 at black / white
-    L = L + 100.0 * p["contrast"] * (x - 0.5) * mid * person
+    pivot = float(np.median(L[lit])) / 100.0 if has_skin else 0.5
+    L = L + 100.0 * p["contrast"] * (x - pivot) * mid * person
     detail = L - cv2.GaussianBlur(L, (0, 0), 0.04 * fw)
     L = L + p["clarity"] * detail * mid * person * (1.0 - 0.7 * skin)
 
@@ -240,7 +328,10 @@ def retouch(fg: np.ndarray, alpha: np.ndarray, face: FaceData, offset: tuple[int
     sclera = sclera_mask(lab, face, (h, w), offset)
     e = p["eye_white"] * sclera
     a = a * (1.0 - e)
-    b = b * (1.0 - 0.7 * e)
+    # b* to STUDIO_EYE_WHITE_B: a blue tint (b below it) fully, at every strength (cool
+    # light, or the cast shift above not reaching them); yellowness by the strength.
+    tb = config.STUDIO_EYE_WHITE_B
+    b = b + np.where(b < tb, sclera, 0.7 * e) * (tb - b)
     L = L + 0.25 * e * np.maximum(88.0 - L, 0.0)
 
     # 6. warm, natural skin
@@ -254,13 +345,175 @@ def retouch(fg: np.ndarray, alpha: np.ndarray, face: FaceData, offset: tuple[int
 
     out = cv2.cvtColor(np.dstack([np.clip(L, 0.0, 100.0), a, b]).astype(np.float32), cv2.COLOR_LAB2RGB)
     report = {"strength": strength, "skin_share": round(float((skin > 0.5).mean()), 4),
+              "skin_L_in": round(skin_L, 1), "bright_lift_scale": round(light_scale, 2),
+              "cast_db": round(db, 2), "black_dL": round(black_dl, 2),
+              "hair_blue_removed": round(glare_b, 2),
+              "skin_L_after_black": round(skin_L_after_black, 1),
               "eye_white_px": int((sclera > 0.5).sum()), "under_eye_lift_L": round(under_lift, 2),
               "skin_dL_wanted": round(skin_dl, 2), "skin_dL_max": p["max_skin_dL"]}
     return np.clip(out, 0.0, 1.0).astype(np.float32), report
 
 
-def crisp_alpha(alpha: np.ndarray) -> np.ndarray:
-    """Alpha pushed away from 0.5 (STUDIO_EDGE_CONTRAST): a crisp edge without the faint
-    fringe of half-transparent pixels. Solid areas (0 or 1) are unchanged."""
-    k = config.STUDIO_EDGE_CONTRAST
-    return np.clip((alpha - 0.5) * k + 0.5, 0.0, 1.0).astype(np.float32)
+def clean_edge_colours(fg: np.ndarray, alpha: np.ndarray, fw: float) -> np.ndarray:
+    """Edge pixels (0 < alpha < STUDIO_EDGE_SOLID_ALPHA) take the colour of the solid person
+    just inside them (an average over solid pixels nearby): no grey or white fringe from the
+    old wall on the new white, while alpha keeps the soft natural edge."""
+    solid = (alpha >= config.STUDIO_EDGE_SOLID_ALPHA).astype(np.float32)
+    if solid.sum() < 10:
+        return fg
+    sigma = max(1.0, config.STUDIO_EDGE_COLOUR_SIGMA_FACE * fw)
+    num = cv2.GaussianBlur(fg * solid[..., None], (0, 0), sigma)
+    den = cv2.GaussianBlur(solid, (0, 0), sigma)[..., None]
+    inner = num / np.maximum(den, 1e-6)
+    # Weight: 1 for clearly see-through edge pixels, 0 at solid; only where an inside colour
+    # was found nearby.
+    t = np.clip((config.STUDIO_EDGE_SOLID_ALPHA - alpha) / config.STUDIO_EDGE_SOLID_ALPHA * 2.0, 0.0, 1.0)
+    t = (t * (alpha > 0) * (den[..., 0] > 0.02))[..., None]
+    return (fg * (1.0 - t) + inner * t).astype(np.float32)
+
+
+def _disk(r: int) -> np.ndarray:
+    return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+
+
+def _hair_bordered(labels: np.ndarray, k: int, stats: np.ndarray, hair_like: np.ndarray,
+                   alpha: np.ndarray, ring_px: int = 3) -> bool:
+    """Is component k bordered by hair? Of the pixels just around it that are not background,
+    at least STUDIO_WALL_HAIR_BORDER must be hair-coloured. The wall seen through curls is
+    bordered by strands; a white shirt on a white wall is bordered by skin and fabric."""
+    x, y, w, h = stats[k, :4]
+    x0, y0 = max(0, x - ring_px), max(0, y - ring_px)
+    x1, y1 = min(labels.shape[1], x + w + ring_px), min(labels.shape[0], y + h + ring_px)
+    comp = (labels[y0:y1, x0:x1] == k).astype(np.uint8)
+    ring = cv2.dilate(comp, np.ones((2 * ring_px + 1, 2 * ring_px + 1), np.uint8)).astype(bool) & ~comp.astype(bool)
+    person = ring & (alpha[y0:y1, x0:x1] > 0.5)
+    if person.sum() < 5:
+        return True                               # surrounded by background: a loose glint
+    return float(hair_like[y0:y1, x0:x1][person].mean()) >= config.STUDIO_WALL_HAIR_BORDER
+
+
+def region_grow(region: np.ndarray, r: int) -> np.ndarray:
+    return cv2.dilate(region.astype(np.uint8), _disk(r)).astype(bool)
+
+
+def neat_hair(image01: np.ndarray, fg: np.ndarray, alpha: np.ndarray, face: FaceData,
+              offset: tuple[int, int]) -> tuple[np.ndarray, np.ndarray, dict]:
+    """A neat, solid hair silhouette (studio look), in the hair region only.
+
+    image01: the photo (0-1) for the old wall's colour; fg / alpha: the person's colours and
+    mask (crop-box sized). Returns (fg, alpha, report).
+    1. Hair region: where hair-coloured solid pixels are dense; the face hull grown by
+       STUDIO_FACE_PROTECT_FACE (face, ears) is never changed, nor clothes (not hair-coloured).
+    2. Silhouette there: opening (frizz, loose curls go), closing and hole filling (the gaps
+       between curls close), a smoothed outline, then a soft edge.
+       Before that, old wall kept inside the mask next to the hair (wall-coloured, reaching the
+       real background across thin strands: glints, a patch in the curls below the chin)
+       becomes background.
+    3. Repaint the pixels that became hair with the nearby hair colour.
+    """
+    from engine.background import face_hull_mask
+
+    h, w = alpha.shape
+    fw = float(face.box.width)
+    px = lambda k: max(1, int(round(k * fw)))                     # noqa: E731  face widths -> px
+    report = {"hair_region_px": 0, "filled_px": 0, "removed_px": 0, "glint_px": 0}
+    protect = cv2.dilate(face_hull_mask(face, (h, w), offset).astype(np.uint8),
+                         _disk(px(config.STUDIO_FACE_PROTECT_FACE))).astype(bool)
+    lab = cv2.cvtColor(np.ascontiguousarray(fg, np.float32), cv2.COLOR_RGB2LAB)
+    solid = alpha > 0.95
+    # Hair colour: solid pixels above the eyes, outside the protected face (the top of the head).
+    kp = face.key_points
+    eye_y = (kp.left_eye.y + kp.right_eye.y) / 2 - offset[1]
+    top = solid & ~protect
+    top[int(max(0, eye_y)):, :] = False
+    if top.sum() < 50:
+        return fg, alpha, report
+    hair_lab = np.median(lab[top], axis=0)
+    hair_like = solid & (np.linalg.norm(lab - hair_lab, axis=2) < config.STUDIO_HAIR_COLOUR_DIST)
+    density = cv2.GaussianBlur(hair_like.astype(np.float32), (0, 0), config.STUDIO_HAIR_REGION_SIGMA_FACE * fw)
+    region = (density >= config.STUDIO_HAIR_REGION_MIN) & ~protect
+    if region.sum() < 50:
+        return fg, alpha, report
+    report["hair_region_px"] = int(region.sum())
+
+    # 2. old wall kept inside the mask (seen through curls, or a patch below the chin): wall
+    #    coloured, lighter than the hair, nearly grey, AND reaching the real background
+    #    within STUDIO_WALL_TOUCH_FACE (across thin strands). That last test keeps a white
+    #    pattern on dark clothes (enclosed by fabric) safe. It becomes background; the
+    #    closing below fills the small gaps again with hair.
+    keep_open = np.zeros((h, w), bool)        # removed wall areas too big to fill with hair
+    chroma = np.hypot(lab[..., 1], lab[..., 2])
+    # Grey and clearly lighter than the hair: a wall seen through curls is shaded by them, so
+    # its lightness varies a lot (48-85 L* on the phone photo); its colour does not.
+    # (No per-pixel hair-region test: a wide loop's middle is far from any strand. Each area
+    # must instead be bordered by hair, see _hair_bordered.)
+    wall_like = ((alpha > 0.05) & ~protect
+                 & (lab[..., 0] > max(hair_lab[0] + config.STUDIO_GLINT_MIN_DL, config.STUDIO_WALL_MIN_L))
+                 & (chroma < config.STUDIO_GLINT_MAX_CHROMA))
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(wall_like.astype(np.uint8), connectivity=8)
+    areas = stats[:, cv2.CC_STAT_AREA]
+    big = areas > (config.STUDIO_HAIR_HOLE_MAX_FACE * fw) ** 2
+    big[0] = False
+    removed = np.zeros((h, w), bool)
+    # Repeated: wall that reaches the background only through a just-removed area goes next.
+    for _ in range(config.STUDIO_WALL_PASSES):
+        wall_px = alpha < 0.05
+        if wall_px.sum() < 50 or n < 2:
+            break
+        near_bg = cv2.dilate(wall_px.astype(np.uint8), _disk(px(config.STUDIO_WALL_TOUCH_FACE))).astype(bool)
+        touching = np.unique(labels[near_bg & wall_like & (alpha > 0.05)])
+        max_area = (config.STUDIO_WALL_MAX_FACE * fw) ** 2      # never a whole piece of clothing
+        touching = [k for k in touching if k > 0 and areas[k] <= max_area
+                    and _hair_bordered(labels, k, stats, hair_like, alpha)]
+        wall = np.isin(labels, touching) & (alpha > 0.05)
+        if not wall.any():
+            break
+        removed |= wall
+        # A big area of wall (a loop of curls) stays open: filling it would paint a flat
+        # blob. Tiny glints may be closed over with hair.
+        keep_open |= wall & big[labels]
+        alpha = np.where(wall, 0.0, alpha).astype(np.float32)
+    report["glint_px"] = int(removed.sum())
+
+    # 3. silhouette
+    binary = (alpha > 0.5).astype(np.uint8)
+    opened = cv2.morphologyEx(binary, cv2.MORPH_OPEN, _disk(px(config.STUDIO_HAIR_OPEN_FACE)))
+    from engine.background import close_mask           # zero-padded: the border is not person
+    closed = close_mask(opened, px(config.STUDIO_HAIR_CLOSE_FACE))
+    # Holes in the person: background the TOP of the picture cannot reach (flood fill from a
+    # padded row above). Sides and bottom are padded as person: hair cut off by the photo's
+    # edge can leave a gap that opens only onto that edge, and it is still a hole in the hair
+    # (it is filled only inside the hair region below).
+    padded = np.pad(closed, ((1, 1), (1, 1)), constant_values=1)
+    padded[0, :] = 0
+    flood = padded.copy()
+    cv2.floodFill(flood, None, (0, 0), 1)
+    holes = ((padded == 0) & (flood == 0))[1:-1, 1:-1].astype(np.uint8)
+    # Only small holes (gaps between curls); a big loop of curls stays open, showing white
+    # like a real gap does. Filling it would paint a flat blob of "hair".
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(holes, connectivity=8)
+    small = np.zeros(n, bool)
+    small[1:] = stats[1:, cv2.CC_STAT_AREA] <= (config.STUDIO_HAIR_HOLE_MAX_FACE * fw) ** 2
+    closed = (closed.astype(bool) | small[labels]).astype(np.uint8)
+    # Apply only in the hair region (grown by the closing size: gaps are just outside hair).
+    work = cv2.dilate(region.astype(np.uint8), _disk(px(config.STUDIO_HAIR_CLOSE_FACE))).astype(bool) & ~protect
+    smooth = cv2.GaussianBlur(closed.astype(np.float32), (0, 0), max(0.5, config.STUDIO_HAIR_SMOOTH_FACE * fw))
+    sil = np.where(work, smooth > 0.5, binary.astype(bool)) & ~keep_open
+    soft = cv2.GaussianBlur(sil.astype(np.float32), (0, 0), max(0.5, config.STUDIO_HAIR_EDGE_FACE * fw))
+    new_alpha = np.where(work, soft, alpha).astype(np.float32)
+    report["filled_px"] = int((work & sil & ~binary.astype(bool)).sum())
+    report["removed_px"] = int((work & ~sil & binary.astype(bool)).sum())
+
+    # 4. repaint the pixels that became hair (gaps closed, wall removed then refilled) with
+    #    the nearby hair colour
+    repaint = work & sil & (alpha < 0.95)
+    if repaint.any():
+        src = hair_like.astype(np.float32)
+        sigma = max(1.0, 0.03 * fw)
+        num = cv2.GaussianBlur(fg * src[..., None], (0, 0), sigma)
+        den = cv2.GaussianBlur(src, (0, 0), sigma)
+        local = num / np.maximum(den[..., None], 1e-6)
+        ok = repaint & (den > 0.01)
+        fg = fg.copy()
+        fg[ok] = local[ok]
+    return fg.astype(np.float32), new_alpha, report
