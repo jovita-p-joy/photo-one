@@ -24,7 +24,7 @@ def final_render(db, monkeypatch):
 
 def fake_final(deliverable=True, seen=None):
     """Stands in for processing.compute_final: one processed file, 400 x 500."""
-    def compute_final(data, rule, subject, force_final, model, keep_loaded=False):
+    def compute_final(data, rule, subject, force_final, model, keep_loaded=False, studio=None):
         if seen is not None:
             seen.update(model=model, force_final=force_final, keep_loaded=keep_loaded)
         files = [OutFile("processed", "print", "jpg", jpeg_bytes(400, 500), 400, 500)] if deliverable else []

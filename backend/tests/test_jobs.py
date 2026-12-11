@@ -19,14 +19,16 @@ from app.services.watermark import make_preview
 from app.worker import InlineExecutor, JobTimeout, PoolExecutor, run_once
 
 
-def fake_compute(mode="final"):
+def fake_compute(mode="final", seen=None):
     """Stands in for the engine: one 'print' output, a preview, a debug image and a report.
     mode: "final" (verdict pass), "warn" (final, verdict warn), "preview" (verdict fail, has
     outputs) or "none" (verdict fail, no outputs). Honours force_final like the real compute."""
     status = {"final": "final", "warn": "final", "preview": "preview", "none": "none"}[mode]
     level = {"final": "pass", "warn": "warn", "preview": "fail", "none": "fail"}[mode]
 
-    def compute(data, rule, subject, wm_text, max_px, quality, force_final=False):
+    def compute(data, rule, subject, wm_text, max_px, quality, force_final=False, studio=None):
+        if seen is not None:
+            seen["studio"] = studio
         rgb = np.full((1200, 960, 3), 200, np.uint8)
         files = []
         if status != "none":
@@ -210,3 +212,55 @@ def test_pool_executor_kills_a_job_that_runs_too_long():
         assert ex.run(abs, (-3,), 30) == 3  # a fresh child takes the next job
     finally:
         ex.close()
+
+
+def test_job_carries_the_api_studio_mode_and_the_worker_follows_it(client, db, monkeypatch):
+    """The API (camera guide) and the worker must agree on studio mode. The job is stamped
+    with the API's mode when it is queued, and a worker with a different DEMO_STUDIO setting
+    still makes the photo in the job's mode (it used to make square passport photos)."""
+    from engine import config as engine_config
+
+    monkeypatch.setattr(get_settings(), "demo_studio", True)       # the API: studio
+    order = create_order(client)
+    upload(client, order["id"], jpeg_bytes())
+    with SessionLocal() as s:
+        job = s.query(Job).filter_by(job_type="process_photo").one()
+        assert job.payload["studio"] == engine_config.STUDIO_LOOK
+    monkeypatch.setattr(get_settings(), "demo_studio", False)      # the worker: not studio
+    seen: dict = {}
+    assert run_once(InlineExecutor(), fake_compute("final", seen), PHOTO) is True
+    assert seen["studio"] == engine_config.STUDIO_LOOK
+
+
+def test_job_queued_outside_studio_mode_stays_a_document_photo(client, db, monkeypatch):
+    monkeypatch.setattr(get_settings(), "demo_studio", False)
+    order = create_order(client)
+    upload(client, order["id"], jpeg_bytes())
+    monkeypatch.setattr(get_settings(), "demo_studio", True)       # worker in studio mode
+    seen: dict = {}
+    run_once(InlineExecutor(), fake_compute("final", seen), PHOTO)
+    assert seen["studio"] is None
+
+
+def test_render_final_inherits_the_studio_mode_of_its_photo(client, db, monkeypatch):
+    from engine import config as engine_config
+
+    monkeypatch.setattr(get_settings(), "demo_studio", True)
+    order = create_order(client)
+    photo_id = upload(client, order["id"], jpeg_bytes()).json()["photo_id"]
+    monkeypatch.setattr(get_settings(), "demo_studio", False)      # mode changed since
+    with SessionLocal() as s:
+        final = jobs.enqueue(s, uuid.UUID(order["id"]), uuid.UUID(photo_id), job_type="render_final")
+        assert final.payload["studio"] == engine_config.STUDIO_LOOK
+        s.rollback()
+
+
+def test_old_job_without_a_stamp_uses_the_worker_setting(db, monkeypatch):
+    from engine import config as engine_config
+    from app.worker import _studio
+
+    claimed = jobs.ClaimedJob(uuid.uuid4(), None, None, "process_photo", 1, payload={"force_final": False})
+    monkeypatch.setattr(get_settings(), "demo_studio", True)
+    assert _studio(claimed) == engine_config.STUDIO_LOOK
+    monkeypatch.setattr(get_settings(), "demo_studio", False)
+    assert _studio(claimed) is None

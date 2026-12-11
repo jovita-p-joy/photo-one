@@ -17,7 +17,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -59,9 +59,43 @@ class ClaimedJob:
         return self.attempts >= get_settings().job_max_attempts
 
 
+# Jobs that run the engine: they carry the demo studio mode in payload["studio"].
+ENGINE_JOBS = ("process_photo", "render_final")
+
+
+def studio_look() -> str | None:
+    """This process's demo studio look (engine config STUDIO_LOOK) when DEMO_STUDIO is on,
+    else None (normal document photos)."""
+    from engine import config as engine_config
+
+    return engine_config.STUDIO_LOOK if get_settings().demo_studio else None
+
+
+def _studio_for(session: Session, job_type: str, photo_id: uuid.UUID | None) -> str | None:
+    """The studio mode an engine job must use. process_photo: the mode of the process that
+    queues it (the API, whose /documents answer the camera guide was framed with).
+    render_final: the mode of that photo's process_photo job, so the paid files are made
+    like the preview the customer saw; the current mode if that job has no stamp."""
+    if job_type == "render_final" and photo_id is not None:
+        payload = session.scalar(select(Job.payload).where(
+            Job.photo_id == photo_id, Job.job_type == "process_photo").order_by(Job.created_at.desc()).limit(1))
+        if payload and "studio" in payload:
+            return payload["studio"]
+    return studio_look()
+
+
 def enqueue(session: Session, order_id: uuid.UUID | None, photo_id: uuid.UUID | None,
             job_type: str = "process_photo", payload: dict | None = None) -> Job:
-    """Add a job (caller commits, so the job is created in the same transaction as its photo)."""
+    """Add a job (caller commits, so the job is created in the same transaction as its photo).
+
+    Engine jobs get payload["studio"] (look or None) stamped here: the worker follows the
+    job's stamp, not its own DEMO_STUDIO setting. A worker started without DEMO_STUDIO (or
+    left over from an earlier run) used to make square passport photos while the API and
+    the camera guide were in studio mode."""
+    if job_type in ENGINE_JOBS:
+        payload = dict(payload or {})
+        if "studio" not in payload:
+            payload["studio"] = _studio_for(session, job_type, photo_id)
     job = Job(order_id=order_id, photo_id=photo_id, job_type=job_type, status="queued",
               payload=payload)
     session.add(job)

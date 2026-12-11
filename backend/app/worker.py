@@ -191,11 +191,25 @@ def _force_final(claimed: jobs.ClaimedJob) -> bool:
     return bool((claimed.payload or {}).get("force_final"))
 
 
+def _studio(claimed: jobs.ClaimedJob) -> str | None:
+    """The demo studio look this job was queued with (jobs.enqueue stamps it), so the photo
+    is made in the mode the API and the camera guide were in, whatever this worker's own
+    DEMO_STUDIO says. Older jobs without the stamp: this worker's setting."""
+    payload = claimed.payload or {}
+    own = processing.studio_strength()
+    if "studio" not in payload:
+        return own
+    if payload["studio"] != own:
+        log.info("job %s: studio mode %s (from the job; this worker's own setting: %s)",
+                 claimed.id, payload["studio"] or "off", own or "off")
+    return payload["studio"]
+
+
 def _run_process_photo(claimed: jobs.ClaimedJob, executor, compute: Callable) -> str:
     s_cfg = get_settings()
     data, rule, subject = _load_inputs(claimed)
     out = executor.run(compute, (data, rule, subject, s_cfg.watermark_text, s_cfg.preview_max_px,
-                                 s_cfg.preview_jpeg_quality, _force_final(claimed)),
+                                 s_cfg.preview_jpeg_quality, _force_final(claimed), _studio(claimed)),
                        s_cfg.job_timeout_s)
     _save_outputs(claimed, out)
     return f"engine {out.status}/{out.verdict}"
@@ -228,7 +242,8 @@ def _run_render_final(claimed: jobs.ClaimedJob, executor, compute: Callable) -> 
     out, reason = None, None
     try:
         out = executor.run(compute, (data, rule, subject, _force_final(claimed), model,
-                                     s_cfg.final_model_keep_loaded), s_cfg.final_job_timeout_s)
+                                     s_cfg.final_model_keep_loaded, _studio(claimed)),
+                           s_cfg.final_job_timeout_s)
         if not out.deliverable:
             reason = f"final model result not deliverable (status {out.status}, verdict {out.verdict})"
             out = None
@@ -409,7 +424,8 @@ def main(argv: list[str] | None = None) -> None:
     log.info("worker started (job types: %s, timeout %ss, max attempts %d). Ctrl+C to stop.",
              ", ".join(only or HANDLERS), s_cfg.job_timeout_s, s_cfg.job_max_attempts)
     # Said at start-up so a demo can be checked at a glance: a worker started without
-    # DEMO_STUDIO makes normal document photos, previews included.
+    # DEMO_STUDIO makes normal document photos, previews included. Each engine job carries
+    # the mode it was queued with (jobs.enqueue) and that wins; this is the fallback.
     from app.services.processing import studio_strength
     studio = studio_strength()
     log.info("demo studio mode: %s", f"ON ({studio})" if studio else "off (normal document photos)")

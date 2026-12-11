@@ -1105,3 +1105,26 @@ process_studio, engine/portrait.py, and nothing else changes).
   phone frames), "move back" only over 60 % or when the hair top or chin is at the frame's
   edge. Centring is left/right only and lenient (the server places the head itself). No
   helper-distance sizing or preview zoom in studio mode; resolution stays a hint.
+
+### Studio mode: 3:4 portrait, chest room, mode travels with the job (2026-12-11)
+
+- **Why previews were square:** the worker decided studio mode from its OWN `DEMO_STUDIO`,
+  which is not in `backend/.env`; only `demo_up.ps1 -Studio` sets it. A worker started any
+  other way made normal passport photos (in-passport = 51 x 51 mm, head 80-85 %) while the
+  API, and so the camera guide, was in studio mode. Now `jobs.enqueue` stamps
+  `payload["studio"]` (look or null) with the queuing process's mode (the API's, for an
+  upload) and the worker follows the stamp; `render_final` inherits the stamp of its photo's
+  `process_photo` job, so the paid files match the preview. Unstamped (older) jobs fall back to
+  the worker's setting.
+- **Studio framing:** every document becomes a 3:4 portrait (1350 x 1800 / 30 x 40 mm), head
+  (hair top to chin) 38-42 % aimed at 40, 8 % above the hair. If the photo ends too soon
+  below the chin, the head is made larger (up to 80 %) instead of inventing a body: a
+  too-close upload cannot become a chest portrait, so the camera has to get the distance right.
+- **Camera distance:** "move closer" only under 20 % of the camera frame; "move back" over 50 %
+  or when the frame below the chin cannot hold a portrait with the head at 42 %
+  (`STUDIO_CAMERA_ROOM_PCT` = top of `STUDIO_HEAD_PCT`: 1.2 head heights below the chin), with
+  the message "Sit back a little — show your shoulders and chest". Result on a 1280 x 720
+  frame: a head of 22-40 % of the frame passes.
+- **Black hair / neck fix:** `neat_hair`'s float32 blur gave alpha 1.0000001, and the grain
+  step's `(1 - alpha) ** 0.5` turned that into NaN = black pixels over the hair and neck.
+  Alpha is clipped to [0, 1] and the grain step uses `max(0, 1 - alpha)`.
