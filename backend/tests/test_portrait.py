@@ -168,7 +168,7 @@ def test_studio_portrait_end_to_end():
         h, w = r.rgb.shape[:2]
         assert w / h == pytest.approx(3 / 4, abs=0.005)
     digital = next(r for r in res.reports if r.kind == "digital")
-    assert config.STUDIO_HEAD_PCT[0] - 1 <= digital.measured["head_pct"] <= config.STUDIO_HEAD_PCT_MAX + 1
+    assert digital.measured["head_pct"] == pytest.approx(config.STUDIO_HEAD_PCT, abs=1.5)
     assert res.report()["studio"] == "natural" and "timing_ms" not in (res.finish or {})
     out = res.outputs[0].rgb
     corner = out[:20, :20].reshape(-1, 3).mean(axis=0)

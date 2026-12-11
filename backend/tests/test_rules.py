@@ -237,8 +237,8 @@ def test_api_document_gives_studio_framing_in_demo_studio_mode(client, monkeypat
     from engine import config as engine_config
     monkeypatch.setattr(get_settings(), "demo_studio", True)
     doc = client.get("/api/documents/ca-passport").json()
-    assert doc["studio"] == {"head_pct": list(engine_config.STUDIO_HEAD_PCT),
-                             "head_pct_max": engine_config.STUDIO_HEAD_PCT_MAX,
+    assert doc["studio"] == {"head_pct": [engine_config.STUDIO_HEAD_PCT] * 2,
+                             "head_pct_max": engine_config.STUDIO_HEAD_PCT,
                              "top_margin_pct": engine_config.STUDIO_TOP_MARGIN_PCT,
                              "background": engine_config.STUDIO_BACKGROUND,
                              "aspect": list(engine_config.STUDIO_ASPECT),

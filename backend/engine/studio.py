@@ -4,7 +4,7 @@ A DEMO look for showing the app, NOT for official documents (the head is framed 
 of the photo height and the face is retouched). The API uses it only when DEMO_STUDIO is set;
 the portrait itself is made by engine/portrait.py.
 
-- studio_document(doc): the document with studio framing rules (head % from STUDIO_HEAD_PCT,
+- studio_document(doc): the document with studio framing rules (head % = STUDIO_HEAD_PCT,
   a fixed space above the hair, 3:4 outputs, edits allowed). The normal crop + verify then
   frame and check against these numbers.
 - masks (features, skin by colour, eye whites), tone helpers (cast_shift, black_point), the
@@ -42,12 +42,14 @@ def studio_document(doc: Document) -> Document:
     data["edits_allowed"] = True
     data["background"] = {"target": config.STUDIO_BACKGROUND, "accepted": ["white"],
                           "require_contrast_with_subject": False}
-    lo, hi = config.STUDIO_HEAD_PCT
-    # Aim at the middle of 40-45 %; accept up to STUDIO_HEAD_PCT_MAX (a larger head instead of
-    # an empty band below a photo that ends above mid-chest, see crop.compute_crop).
-    data["head"] = {"top": "hair", "height_pct": (lo, config.STUDIO_HEAD_PCT_MAX), "height_mm": None,
+    # Head exactly STUDIO_HEAD_PCT, never more (crop.compute_crop moves the frame up instead
+    # of zooming in when the photo ends too soon below the chin).
+    # height_pct: +-1 around it (a rule needs min < max; only the preview's guide lines use
+    # it, studio mode does not fail on head size).
+    pct = config.STUDIO_HEAD_PCT
+    data["head"] = {"top": "hair", "height_pct": (pct - 1.0, pct + 1.0), "height_mm": None,
                     "allow_hair_crop": False, "eye_line_pct": None,
-                    "top_margin_pct": config.STUDIO_TOP_MARGIN_PCT, "target_pct": (lo + hi) / 2}
+                    "top_margin_pct": config.STUDIO_TOP_MARGIN_PCT, "target_pct": pct}
     data["outputs"] = [dict(o) for o in config.STUDIO_OUTPUTS]
     return Document.model_validate(data)
 

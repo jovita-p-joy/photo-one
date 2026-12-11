@@ -150,18 +150,16 @@ def compute_crop(face: FaceMeasurement, head: HeadTop, document: Document, outpu
     roll_angle = -roll if straighten else 0.0
     margin = document.head.top_margin_pct
     if margin is not None:
-        # Fixed space above the head (studio framing). If the box's bottom corners fall below
-        # the photo's bottom edge (the straightening rotation tilts that edge), make the head
-        # larger in steps, up to pct_max, rather than leaving white below the photo.
-        m = margin / 100
-        while True:
-            scale = (target_pct / 100) * out_h / head_px
-            crop_w, crop_h = out_w / scale, out_h / scale
-            y0 = top_y - m * crop_h
-            if target_pct >= pct_max or _bottom_inside(eye_x, eye_y, roll_angle, eye_x - crop_w / 2,
-                                                       y0 + crop_h, crop_w, img_h):
-                break
-            target_pct = min(target_pct + 0.5, pct_max)
+        # Fixed space above the head (studio framing), head at target_pct: never zoomed in.
+        # If the box's bottom corners fall below the photo's bottom edge (the straightening
+        # rotation tilts that edge), move the box up in small steps (more wall above the
+        # hair; above the photo it is generated wall) until they are inside, but never so far
+        # that the chin leaves the box.
+        y0 = top_y - (margin / 100) * crop_h
+        step = 0.005 * crop_h
+        while (y0 + crop_h - step > chin_y and
+               not _bottom_inside(eye_x, eye_y, roll_angle, eye_x - crop_w / 2, y0 + crop_h, crop_w, img_h)):
+            y0 -= step
     else:
         y0 = top_y - config.HEAD_TOP_MARGIN_SHARE * (crop_h - head_px)
         # Never cut the hair top: at least CROP_MIN_HEADROOM_PCT of the height above it.

@@ -71,7 +71,8 @@ class DocumentWithPrice(Document):
 def studio_framing() -> StudioFraming | None:
     if not get_settings().demo_studio:
         return None
-    return StudioFraming(head_pct=engine_config.STUDIO_HEAD_PCT, head_pct_max=engine_config.STUDIO_HEAD_PCT_MAX,
+    head = engine_config.STUDIO_HEAD_PCT     # one fixed head %: never zoomed in further
+    return StudioFraming(head_pct=(head, head), head_pct_max=head,
                          top_margin_pct=engine_config.STUDIO_TOP_MARGIN_PCT,
                          background=engine_config.STUDIO_BACKGROUND, aspect=engine_config.STUDIO_ASPECT,
                          camera_head_pct=engine_config.STUDIO_CAMERA_HEAD_PCT,

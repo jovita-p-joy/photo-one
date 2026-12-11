@@ -468,32 +468,30 @@ BG_COLOUR_FAMILIES: dict[str, dict[str, float]] = {
 # engine/studio.py. A DEMO look: studio portrait framing and a retouch. NOT for official
 # documents (head size outside the document's range; passport offices do not accept
 # retouched faces). Used only when the API runs with DEMO_STUDIO set.
-# Framing: head (top of hair to chin) this % of the output height (the crop aims at the
-# middle), with STUDIO_TOP_MARGIN_PCT of the height above the hair; face centred left-right.
-# A studio portrait: head and upper chest (head 40-45 % of the height, cut at mid-chest).
-# Every studio photo is a 3:4 portrait (STUDIO_OUTPUTS), whatever the document.
-# If the photo does not reach far enough below the chin (a webcam, a close phone photo), the
-# head is made larger, up to STUDIO_HEAD_PCT_MAX, so the crop ends where the photo does.
-STUDIO_HEAD_PCT = (38.0, 42.0)      # head (hair top to chin) % of the photo height: ~40
-# 80: a photo that ends just below the chin gives a head-and-shoulders portrait rather than
-# an invented chest (the photo's own pixels are never smeared down to fill the frame).
-STUDIO_HEAD_PCT_MAX = 80.0
-# Small, even space above the hair.
+# ---- Studio CROP: the two numbers to tweak --------------------------------------------
+# Every studio photo (every document, when DEMO_STUDIO is on) is a 3:4 portrait
+# (STUDIO_OUTPUTS) with:
+#   STUDIO_HEAD_PCT        head (top of hair to chin) = this % of the output height, always.
+#                          Never zoomed in further: shoulders and upper chest stay in.
+#   STUDIO_TOP_MARGIN_PCT  space above the hair, % of the output height; face centred
+#                          left-right.
+# If the photo ends too soon below the chin for that space above the hair, the frame moves
+# up instead (a little more wall above the hair, never a bigger head): its bottom edge stays
+# inside the photo, so the photo's own pixels are never smeared down to fill the frame.
+STUDIO_HEAD_PCT = 45.0
 STUDIO_TOP_MARGIN_PCT = 8.0
-# The camera page's oval is sized for this head % of its 3:4 frame: the middle of
-# STUDIO_HEAD_PCT, so the guide never asks anyone to come closer than needed.
+# Sent to the camera page by the API (the page now sizes its oval from its own LIVE.oval).
 STUDIO_CAMERA_HEAD_PCT = 40.0
 # Camera distance, as the head's share of the CAMERA frame height (not the guide frame):
 # "move closer" only below STUDIO_CAMERA_CLOSER_PCT, "move back" above STUDIO_CAMERA_BACK_PCT,
 # when the hair top or chin is cut off, or when there is not enough of the person below the
 # chin for a portrait with the head at STUDIO_CAMERA_ROOM_PCT of it (the chest would be
-# missing: the server would have to make the head bigger). ROOM = the top of STUDIO_HEAD_PCT:
-# with 8 % above the hair that is (92 / 42 - 1) = 1.2 head heights below the chin. A person
+# missing). ROOM = STUDIO_HEAD_PCT. A person
 # at a normal laptop distance (head ~25-40 % of the webcam frame, chest visible) is accepted;
 # a closer one (head ~55 % of the frame, chest cut off) is asked to sit back.
 STUDIO_CAMERA_CLOSER_PCT = 20.0
 STUDIO_CAMERA_BACK_PCT = 50.0
-STUDIO_CAMERA_ROOM_PCT = STUDIO_HEAD_PCT[1]
+STUDIO_CAMERA_ROOM_PCT = STUDIO_HEAD_PCT
 STUDIO_ASPECT = (3, 4)               # width : height of every studio photo (STUDIO_OUTPUTS)
 # The studio files: a 3:4 portrait for screens and the same at print size (30 x 40 mm,
 # 600 dpi, for the print sheet). The portrait is rendered once at the largest size.
