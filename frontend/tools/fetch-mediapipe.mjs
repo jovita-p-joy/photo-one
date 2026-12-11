@@ -3,6 +3,8 @@
 //   public/mediapipe/wasm/  <- copied from node_modules/@mediapipe/tasks-vision/wasm
 //   public/models/face_landmarker.task  <- copied from backend/engine/models/ if it exists
 //                                          (same model the server uses), else downloaded once
+//   public/models/selfie_segmenter.tflite <- downloaded once (250 KB): the live "Studio
+//                                          preview" background (camera page only, not the server)
 // Both folders are gitignored: they are build inputs, not source.
 import {copyFileSync, existsSync, mkdirSync, statSync, writeFileSync} from 'node:fs';
 import {dirname, join, resolve} from 'node:path';
@@ -36,4 +38,16 @@ if (!existsSync(modelDst)) {
     if (!res.ok) throw new Error(`model download failed: HTTP ${res.status}`);
     writeFileSync(modelDst, Buffer.from(await res.arrayBuffer()));
   }
+}
+
+// Person / background mask for the live studio preview. 256x256 input, float16: small and fast
+// enough for phones. (The server uses its own, much larger background model.)
+const SEG_URL =
+  'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite';
+const segDst = join(root, 'public/models/selfie_segmenter.tflite');
+if (!existsSync(segDst)) {
+  console.log('[mediapipe] downloading selfie_segmenter.tflite (250 KB)...');
+  const res = await fetch(SEG_URL);
+  if (!res.ok) throw new Error(`segmenter model download failed: HTTP ${res.status}`);
+  writeFileSync(segDst, Buffer.from(await res.arrayBuffer()));
 }

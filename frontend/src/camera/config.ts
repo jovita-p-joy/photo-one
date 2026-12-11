@@ -34,6 +34,47 @@ export const LIVE = {
   /** Head centre may be this far from the oval's centre, as a share of the oval's height. */
   centreTol: 0.14,
 
+  // ---- Demo studio mode (the API's document has `studio` set) ------------------------------
+  // The server frames a studio portrait: head 55-60 % of the photo, space above the hair,
+  // shoulders below (those numbers come from the API). The guide is sized for that, so the
+  // customer stands at a comfortable distance instead of filling the frame with their face.
+  studio: {
+    /** Selfie: the photo's frame fills this share of the camera frame's height (normal: 0.78).
+     *  Head then about 0.8 x 57.5 % = 46 % of the frame height. */
+    cropFill: 0.8,
+    /** Accepted head size / the guide's. Wider than for a document photo: the server re-crops
+     *  to the studio framing anyway. Above: up to the API's head_pct_max (the server then
+     *  makes the head larger rather than leaving white below the shoulders), and never so big
+     *  that the frame would leave the camera frame. */
+    sizeMin: 0.7,
+    sizeMax: 1.25,
+  },
+
+  // ---- Studio preview (live background replacement in the camera view) ---------------------
+  // MediaPipe ImageSegmenter (selfie_segmenter, 256x256) on a small copy of the video; the
+  // mask is scaled up over the full-size preview, which gives it its soft edge.
+  segment: {
+    /** Width of the copy the mask is made from: laptop / phone (lower = faster). */
+    widthDesktop: 256,
+    widthPhone: 160,
+    /** Mask confidence mapped through smoothstep(lo, hi): below lo = background, above hi =
+     *  person, a soft ramp between (the soft edge). */
+    edgeLo: 0.35,
+    edgeHi: 0.75,
+    /** Weight of the newest mask against the previous ones (less = steadier, slower edge). */
+    temporal: 0.6,
+    /** Longest side the preview is drawn at (the screen rarely shows more). */
+    drawLongSide: 1280,
+    drawLongSidePhone: 720,
+    /** At most one segmentation per this many ms (about 15 a second, like the face tracker). */
+    minIntervalMs: 66,
+    /** ...and at most this share of the main thread's time: a phone that takes 60 ms per mask
+     *  segments every 200 ms (the person's edge then lags a little, the video stays smooth). */
+    busyShare: 0.3,
+  },
+  /** Darkening outside the photo's frame (0-1), so the frame looks like the final photo. */
+  outsideDim: 0.58,
+
   // ---- Pose (degrees) ---------------------------------------------------------------------
   /** Head tilt (roll) from the eye line. Server fails above 4 deg when edits are not allowed;
    *  otherwise it straightens up to 15 deg, but straight is still better. */

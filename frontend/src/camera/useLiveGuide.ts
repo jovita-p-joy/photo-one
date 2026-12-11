@@ -11,10 +11,12 @@ export type LiveUi = {
   countdown: number | null; // 3, 2, 1 while counting down
   /** A warning that does not stop the photo (e.g. uneven light), or null. */
   hint: string | null;
+  /** Which check the hint comes from (picks its icon). */
+  hintId: Check['id'] | null;
   checks: Check[]; // latest results, for the ?debug=1 panel
 };
 
-const idle = (view: View): LiveUi => ({instruction: idleMessage(view.mode), ready: false, countdown: null, hint: null, checks: []});
+const idle = (view: View): LiveUi => ({instruction: idleMessage(view.mode), ready: false, countdown: null, hint: null, hintId: null, checks: []});
 
 /**
  * Runs the face tracker on the video while `active`, turns each detection into checks, and
@@ -139,6 +141,7 @@ export function useLiveGuide(opts: {
         ready: stable === 'ok',
         countdown,
         hint: hint?.message_for_user ?? null,
+        hintId: hint?.id ?? null,
         checks: debugChecks,
       });
     });

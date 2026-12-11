@@ -37,8 +37,12 @@ export type Guide = {
 };
 
 export function guideFor(frameW: number, frameH: number, rules: GuideRules, mode: CaptureMode = 'selfie'): Guide {
-  // Head pixels the most-enlarged output needs (its head at the document's mid head size).
-  const minHeadPx = (rules.outputHeightPx * rules.headPct) / 100 / LIVE.maxUpscale;
+  // Demo studio mode: the server frames a studio portrait (smaller head, shoulders visible), so
+  // the guide is sized for that instead of the document's head size.
+  const studio = rules.studio;
+  const headPct = studio ? studio.headPct : rules.headPct;
+  // Head pixels the most-enlarged output needs (its head at the head % the server aims at).
+  const minHeadPx = (rules.outputHeightPx * headPct) / 100 / LIVE.maxUpscale;
   // The largest crop that fits the frame, by height and by width.
   const cropMax = Math.min(LIVE.cropFillMax * frameH, (LIVE.cropFillMax * frameW) / rules.aspect);
 
@@ -51,21 +55,26 @@ export function guideFor(frameW: number, frameH: number, rules: GuideRules, mode
     // ...but never smaller than the pixels the photo needs (a low-resolution camera then asks
     // the helper to come closer), and never bigger than the frame allows.
     const headPx = Math.max(atDistance, minHeadPx);
-    cropH = Math.min(headPx / (rules.headPct / 100), cropMax);
+    cropH = Math.min(headPx / (headPct / 100), cropMax);
     // A bigger head than cropMax allows would push the crop out of the frame.
     sizeRange = [LIVE.helper.sizeMin, Math.max(LIVE.helper.sizeMin, Math.min(LIVE.helper.sizeMax, cropMax / cropH))];
   } else {
-    // Selfie: unchanged, the crop fills most of the frame (sizeMax is tuned for that).
-    cropH = Math.min(LIVE.cropFillIdeal * frameH, (LIVE.cropFillMaxWidth * frameW) / rules.aspect);
-    sizeRange = [LIVE.sizeMin, LIVE.sizeMax];
+    // Selfie: the crop fills most of the frame (sizeMax is tuned for that).
+    const fill = studio ? LIVE.studio.cropFill : LIVE.cropFillIdeal;
+    cropH = Math.min(fill * frameH, (LIVE.cropFillMaxWidth * frameW) / rules.aspect);
+    sizeRange = studio
+      ? [LIVE.studio.sizeMin, Math.max(LIVE.studio.sizeMin, Math.min(LIVE.studio.sizeMax, studio.headPctMax / studio.headPct, cropMax / cropH))]
+      : [LIVE.sizeMin, LIVE.sizeMax];
   }
 
+  // The frame has exactly the final photo's shape (width / height of the output).
   const cropW = cropH * rules.aspect;
   const crop = {x: (frameW - cropW) / 2, y: (frameH - cropH) / 2, w: cropW, h: cropH};
-  // The head inside it, placed the way the server crops: head = middle of the document's range,
-  // free space split 42 % above the head / 58 % below the chin.
-  const headH = (cropH * rules.headPct) / 100;
-  const headTop = crop.y + (cropH - headH) * LIVE.headTopMarginShare;
+  // The head inside it, placed the way the server crops. Document: head = middle of the range,
+  // free space split 42 % above the head / 58 % below the chin. Studio: a fixed space above the
+  // hair (top_margin_pct), the rest (shoulders) below the chin.
+  const headH = (cropH * headPct) / 100;
+  const headTop = studio ? crop.y + (cropH * studio.topMarginPct) / 100 : crop.y + (cropH - headH) * LIVE.headTopMarginShare;
   const oval = {cx: frameW / 2, cy: headTop + headH / 2, rx: (headH * LIVE.ovalWidthRatio) / 2, ry: headH / 2};
 
   // Helper mode: the face is small in the frame, so zoom the preview until the crop fills
@@ -140,6 +149,7 @@ const MSG = {
     closer: 'Move a little closer',
     back: 'Move back a little',
     sharper: 'Move a little closer — your face is too small for a sharp photo',
+    sharperHint: 'For best quality, move a little closer',
     left: 'Centre your face — move left a little',
     right: 'Centre your face — move right a little',
     up: 'Centre your face — move up a little',
@@ -163,6 +173,7 @@ const MSG = {
     closer: 'Step a little closer',
     back: 'Step back a little — about 1.5 m away',
     sharper: 'Step a little closer — the face is too small for a sharp photo',
+    sharperHint: 'For best quality, step a little closer',
     left: 'Move the phone a little to the left',
     right: 'Move the phone a little to the right',
     up: 'Raise the phone a little',
@@ -249,8 +260,17 @@ export function runChecks(s: FaceSample, history: FaceSample[], guide: Guide, ru
   });
 
   // 1b. Enough pixels on the head for the final photo (matters when the camera gives a small
-  // frame, or the helper stands far away).
-  checks.push({id: 'resolution', passed: h >= guide.minHeadPx, value: Math.round(h), threshold: Math.round(guide.minHeadPx), message_for_user: msg.sharper});
+  // frame, e.g. a laptop webcam, or the helper stands far away). Demo studio mode: a hint
+  // only, the photo is still taken (it is a demo look, not a document that must print sharp).
+  const lowRes = h < guide.minHeadPx;
+  checks.push({
+    id: 'resolution',
+    passed: !lowRes,
+    value: Math.round(h),
+    threshold: Math.round(guide.minHeadPx),
+    message_for_user: rules.studio ? msg.sharperHint : msg.sharper,
+    ...(rules.studio ? {level: 'warn' as const} : {}),
+  });
 
   // 2. Centre: the middle of the head (between the estimated top and the chin) vs the oval's
   // centre. dx, dy are in the camera frame; on a mirrored preview (front camera) left and right

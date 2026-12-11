@@ -19,10 +19,15 @@ type RuleOutput = {
   min_width_px?: number | null;
   min_height_px?: number | null;
 };
+/** Demo studio mode's framing (API field `studio`, from engine/config.py STUDIO_*). */
+type StudioDoc = {head_pct: [number, number]; head_pct_max: number; top_margin_pct: number; background: string};
 export type RuleDoc = {
   slug: string;
   name: string;
   edits_allowed: boolean;
+  background?: {target: string | null} | null;
+  /** Set only when the API runs in demo studio mode. */
+  studio?: StudioDoc | null;
   head: {top: 'hair' | 'crown'; height_pct: [number, number]};
   children: {under_10?: ChildFlags | null; under_6?: ChildFlags | null; under_1?: ChildFlags | null};
   outputs: RuleOutput[];
@@ -47,6 +52,13 @@ export type GuideRules = {
   tips: string[];
   /** "api" = live rules from the server, "builtin" = the fallback copy below. */
   source: 'api' | 'builtin';
+  /** Demo studio mode: the server frames every photo as a studio portrait (head headPct of the
+   *  photo, topMarginPct of it above the hair) instead of the document's head size, so the
+   *  guide frames for that. null = normal document photo. */
+  studio: {headPct: number; headPctMax: number; topMarginPct: number} | null;
+  /** The background the server puts behind the person (studio white, or the document's colour
+   *  when it replaces the background), for the live studio preview. null = the real wall stays. */
+  background: string | null;
 };
 
 const API_TIMEOUT_MS = 3000;
@@ -85,6 +97,11 @@ export function toGuide(doc: RuleDoc, subject: Subject, source: GuideRules['sour
   );
 
   const [lo, hi] = doc.head.height_pct;
+  const studio = doc.studio
+    ? {headPct: (doc.studio.head_pct[0] + doc.studio.head_pct[1]) / 2, headPctMax: doc.studio.head_pct_max, topMarginPct: doc.studio.top_margin_pct}
+    : null;
+  // Same condition as the server's background replacement (engine/checks.py background_notice).
+  const background = doc.studio?.background ?? (doc.edits_allowed ? (doc.background?.target ?? null) : null);
   return {
     slug: doc.slug,
     name: doc.name,
@@ -97,6 +114,8 @@ export function toGuide(doc: RuleDoc, subject: Subject, source: GuideRules['sour
     poseRelaxed: Boolean(flag('pose_relaxed') || flag('gaze_relaxed')),
     tips: doc.customer_tips ?? [],
     source,
+    studio,
+    background,
   };
 }
 
@@ -110,13 +129,13 @@ const digital = (width_px: number, height_px: number): RuleOutput => ({kind: 'di
 const BUILTIN: Record<string, RuleDoc> = Object.fromEntries(
   (
     [
-      {slug: 'ae-visa', name: 'UAE Visa', edits_allowed: true, head: {top: 'hair', height_pct: [70, 80]}, children: {under_1: {eyes_open_required: false, pose_relaxed: true}}, outputs: [print(43, 55)]},
-      {slug: 'ae-emirates-id', name: 'Emirates ID / Residence Visa', edits_allowed: true, head: {top: 'hair', height_pct: [70, 80]}, children: {under_1: {eyes_open_required: false, pose_relaxed: true}}, outputs: [print(35, 45)]},
-      {slug: 'in-passport', name: 'Indian Passport (applied from UAE)', edits_allowed: true, head: {top: 'hair', height_pct: [80, 85]}, children: {under_1: {eyes_open_required: false, pose_relaxed: true}}, outputs: [print(51, 51)]},
+      {slug: 'ae-visa', background: {target: '#FFFFFF'}, name: 'UAE Visa', edits_allowed: true, head: {top: 'hair', height_pct: [70, 80]}, children: {under_1: {eyes_open_required: false, pose_relaxed: true}}, outputs: [print(43, 55)]},
+      {slug: 'ae-emirates-id', background: {target: '#FFFFFF'}, name: 'Emirates ID / Residence Visa', edits_allowed: true, head: {top: 'hair', height_pct: [70, 80]}, children: {under_1: {eyes_open_required: false, pose_relaxed: true}}, outputs: [print(35, 45)]},
+      {slug: 'in-passport', background: {target: '#FFFFFF'}, name: 'Indian Passport (applied from UAE)', edits_allowed: true, head: {top: 'hair', height_pct: [80, 85]}, children: {under_1: {eyes_open_required: false, pose_relaxed: true}}, outputs: [print(51, 51)]},
       {slug: 'us-visa', name: 'US Visa (DS-160)', edits_allowed: false, head: {top: 'hair', height_pct: [49, 68.6]}, children: {under_1: {eyes_open_required: false}}, outputs: [digital(1200, 1200)]},
       {slug: 'us-passport', name: 'US Passport', edits_allowed: false, head: {top: 'hair', height_pct: [49, 68.6]}, children: {under_1: {eyes_open_required: false}}, outputs: [print(51, 51)]},
       {slug: 'gb-passport', name: 'UK Passport', edits_allowed: false, head: {top: 'crown', height_pct: [64.4, 75.6]}, children: {under_6: {gaze_relaxed: true}, under_1: {eyes_open_required: false}}, outputs: [print(35, 45)]},
-      {slug: 'eu-schengen-visa', name: 'Schengen Visa', edits_allowed: true, head: {top: 'crown', height_pct: [71.1, 80]}, children: {under_1: {eyes_open_required: false, pose_relaxed: true}}, outputs: [print(35, 45)]},
+      {slug: 'eu-schengen-visa', background: {target: '#EBEBEB'}, name: 'Schengen Visa', edits_allowed: true, head: {top: 'crown', height_pct: [71.1, 80]}, children: {under_1: {eyes_open_required: false, pose_relaxed: true}}, outputs: [print(35, 45)]},
       {slug: 'ca-visitor-visa', name: 'Canada Visitor Visa (IRCC)', edits_allowed: false, head: {top: 'crown', height_pct: [68.9, 80]}, children: {under_1: {eyes_open_required: false}}, outputs: [print(35, 45)]},
       {slug: 'ca-passport', name: 'Canadian Passport', edits_allowed: false, head: {top: 'crown', height_pct: [44.3, 51.4]}, children: {under_1: {eyes_open_required: false}}, outputs: [print(50, 70)]},
     ] satisfies RuleDoc[]

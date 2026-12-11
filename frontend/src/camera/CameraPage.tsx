@@ -13,6 +13,7 @@ import {FaceTracker} from './faceTracker';
 import {GuideOverlay} from './GuideOverlay';
 import type {CaptureMode, View} from './liveChecks';
 import {loadRules, type GuideRules} from './rules';
+import {StudioBackdrop} from './studioBackdrop';
 import {CAMERA_ERROR_TEXT, useCamera} from './useCamera';
 import {useLiveGuide} from './useLiveGuide';
 
@@ -40,6 +41,23 @@ function readMode(): CaptureMode {
     return 'helper';
   }
 }
+// "Studio preview" (background replaced live): on unless the customer switched it off.
+const STUDIO_PREVIEW_KEY = 'photoone.studioPreview';
+function readStudioPreview(): boolean {
+  try {
+    return sessionStorage.getItem(STUDIO_PREVIEW_KEY) !== 'off';
+  } catch {
+    return true;
+  }
+}
+function saveStudioPreview(on: boolean) {
+  try {
+    sessionStorage.setItem(STUDIO_PREVIEW_KEY, on ? 'on' : 'off');
+  } catch {
+    // storage disabled: the choice lasts until the page is left
+  }
+}
+
 function saveMode(mode: CaptureMode) {
   try {
     sessionStorage.setItem(MODE_KEY, mode);
@@ -72,6 +90,7 @@ export function CameraPage() {
   const [send, setSend] = useState<Send | null>(null);
   const sendAbort = useRef<AbortController | null>(null);
   const retakeReasons = useRetakeReasons();
+  const [studioPreview, setStudioPreview] = useState(readStudioPreview);
 
   // Rules (API or built-in) and the face model load in the background while the intro shows.
   useEffect(() => {
@@ -105,6 +124,11 @@ export function CameraPage() {
 
   const docRules = rules === 'loading' ? null : rules;
   const live = phase === 'live' && cam.status === 'live';
+  // The colour the server will put behind the person (null: the real wall stays, no preview).
+  const backdropColour = docRules?.background ?? null;
+  const {canvasRef: backdropRef, backdrop} = useStudioBackdrop(videoRef, backdropColour, live && studioPreview);
+  const backdropReady = backdrop != null;
+  const showBackdrop = live && studioPreview && backdropReady;
 
   const takePhoto = useCallback(async () => {
     const v = videoRef.current;
@@ -262,6 +286,9 @@ export function CameraPage() {
               <div className="absolute inset-0" style={{transform: previewTransform(mirrored, live ? (guide?.previewZoom ?? 1) : 1)}}>
                 {/* The video is always in the page (the camera needs the element before it starts). */}
                 <video ref={videoRef} playsInline muted autoPlay className={`absolute inset-0 h-full w-full rounded-[14px] bg-ink object-cover ${live ? '' : 'invisible'}`} />
+                {/* Studio preview: the same frame with the background replaced, drawn over the
+                    video (transparent until the first mask). The photo is still taken from the video. */}
+                {backdropColour && <canvas ref={backdropRef} className={`absolute inset-0 h-full w-full rounded-[14px] ${showBackdrop ? '' : 'hidden'}`} aria-hidden />}
                 {live && guide && <GuideOverlay guide={guide} tone={ui.ready ? 'ready' : 'neutral'} />}
               </div>
               {live && (
@@ -277,7 +304,7 @@ export function CameraPage() {
                     </p>
                     {ui.hint && ui.countdown == null && (
                       <p className="rounded-[14px] bg-amber-50/95 px-3.5 py-1.5 text-center text-[13px] leading-snug font-semibold text-amber-950 shadow-lg">
-                        <span className="mr-1.5">☀</span>
+                        <span className="mr-1.5">{ui.hintId === 'resolution' ? '↔' : '☀'}</span>
                         {ui.hint}
                       </p>
                     )}
@@ -294,9 +321,19 @@ export function CameraPage() {
                     </span>
                   )}
                   {docRules?.source === 'builtin' && (
-                    <p className="absolute bottom-2 left-2 rounded-full bg-ink/60 px-2.5 py-1 text-[11px] text-bone/85">Using built-in rules (server offline)</p>
+                    <p className={`absolute left-2 rounded-full bg-ink/60 px-2.5 py-1 text-[11px] text-bone/85 ${backdropColour ? 'bottom-14' : 'bottom-2'}`}>Using built-in rules (server offline)</p>
                   )}
-                  {cam.status === 'live' && <DebugPanel checks={ui.checks} info={`${view.mode}${mirrored ? ' mirrored' : ''} · ${frame ? `${frame.w}x${frame.h}` : '?'} · zoom ${guide?.previewZoom.toFixed(2) ?? '-'}`} />}
+                  {backdropColour && (
+                    <StudioToggle
+                      on={studioPreview}
+                      loading={studioPreview && !backdropReady}
+                      onChange={(on) => {
+                        setStudioPreview(on);
+                        saveStudioPreview(on);
+                      }}
+                    />
+                  )}
+                  {cam.status === 'live' && <DebugPanel checks={ui.checks} info={`${view.mode}${mirrored ? ' mirrored' : ''} · ${frame ? `${frame.w}x${frame.h}` : '?'} · zoom ${guide?.previewZoom.toFixed(2) ?? '-'}${showBackdrop && backdrop ? ` · seg ${backdrop.stats.ms.toFixed(0)} ms every ${backdrop.stats.interval.toFixed(0)} ms` : ''}`} />}
                 </>
               )}
 
@@ -398,6 +435,55 @@ export function CameraPage() {
 }
 
 // ------------------------------------------------------------------ pieces
+
+/**
+ * Runs the studio backdrop on the video while `active`. The segmenter loads once, in the
+ * background, only for documents whose background the server replaces. backdrop = null until
+ * it has loaded (the canvas then shows; before that the plain video does).
+ */
+function useStudioBackdrop(videoRef: React.RefObject<HTMLVideoElement | null>, colour: string | null, active: boolean) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [backdrop, setBackdrop] = useState<StudioBackdrop | null>(null);
+  const wanted = colour != null;
+  useEffect(() => {
+    if (!wanted) return;
+    let alive = true;
+    let made: StudioBackdrop | null = null;
+    StudioBackdrop.create()
+      .then((b) => (alive ? setBackdrop((made = b)) : b.close()))
+      .catch(() => undefined); // no preview then: the camera works without it
+    return () => {
+      alive = false;
+      made?.close();
+    };
+  }, [wanted]);
+  useEffect(() => {
+    const v = videoRef.current;
+    const c = canvasRef.current;
+    if (!active || !backdrop || !colour || !v || !c) return;
+    backdrop.start(v, c, colour);
+    return () => backdrop.stop();
+  }, [active, backdrop, colour, videoRef]);
+  return {canvasRef, backdrop};
+}
+
+/** On/off switch for the live studio preview, on the camera view. */
+function StudioToggle({on, loading, onChange}: {on: boolean; loading: boolean; onChange: (on: boolean) => void}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      onClick={() => onChange(!on)}
+      className="absolute bottom-2 left-2 flex min-h-11 items-center gap-2 rounded-full bg-ink/70 py-1.5 pr-3.5 pl-2 text-[13px] font-semibold text-bone shadow-lg backdrop-blur-md"
+    >
+      <span className={`relative h-6 w-10 rounded-full transition-colors ${on ? 'bg-paraiba' : 'bg-bone/30'}`} aria-hidden>
+        <span className={`absolute top-0.5 size-5 rounded-full bg-white shadow transition-[left] ${on ? 'left-[18px]' : 'left-0.5'}`} />
+      </span>
+      Studio preview{loading ? '…' : ''}
+    </button>
+  );
+}
 
 /** Page frame: header + a main area exactly one screen high (the camera never scrolls away). */
 function Shell({children}: {children: ReactNode}) {

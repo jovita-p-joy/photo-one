@@ -1020,3 +1020,35 @@ fast pytest suite against a Postgres 16 service, plus the frontend type-check an
 leaves it in history. The rewrite was safe because nothing had been pushed yet, and a full
 copy of the folder was taken first. CI runs without models or face photos (large / private):
 those tests already skip with a reason, so a clean checkout runs 327 tests and skips 124.
+
+## 2026-12-11 — Camera guide for studio framing, live studio preview
+
+Real test: the oval was sized for the strict passport crop (head 70-85 % of the photo), so in
+demo studio mode the customer had to come uncomfortably close for a photo the server then
+re-framed with a much smaller head anyway.
+
+- **The API says how the photo will be framed.** `GET /api/documents/{slug}` gains `studio`
+  (head %, max head %, space above the hair, background) when DEMO_STUDIO is on, read from
+  engine/config.py STUDIO_*: one source for the numbers, and the camera page needs no extra
+  call (`/health` is not behind the site's `/api` proxy). The no-edit "background notice" is
+  dropped in studio mode, which always replaces the background.
+- **Guide in studio mode:** head 57.5 % of the frame with 8 % above the hair, like the server's
+  crop; the frame fills 80 % of the camera height in selfie mode (head about 46 % of the frame
+  height instead of 59 %). Accepted head size 0.7-1.19x (normal: 0.86-1.12x). Too few head
+  pixels (laptop webcam) is a hint, "For best quality, move a little closer", not a block. In
+  normal mode it still blocks: a document print must be sharp.
+- **Frame = the output photo:** exact output aspect, square corners, everything outside it
+  darkened (was: only outside the oval), so the framed area reads as the final photo.
+- **Live studio preview** (toggle, on by default, remembered per visit): MediaPipe
+  ImageSegmenter with the selfie segmenter model (250 KB, fetched by tools/fetch-mediapipe.mjs
+  like the face model; no new npm dependency) on a 256 px (phone: 160 px) copy of the video.
+  The mask is blended over time, put through a smoothstep and scaled up over the preview, which
+  gives the soft edge. Colour: studio white, or the document's background when the server
+  replaces it (Schengen light grey); no preview when the real wall stays (edits not allowed).
+  Preview only: the photo is still the untouched full-resolution video frame.
+- **CPU delegate, time-based cadence.** Measured on the laptop: the GPU delegate took
+  0.8-1 s per mask (reading it back from the GPU stalls the pipeline the face tracker shares);
+  CPU about 15-35 ms. Masks are made at most every 66 ms, and never use more than 30 % of the
+  main thread (a slow phone segments less often; the video is still drawn every frame with the
+  latest mask). Warm-up masks are left out of the timing average. `?debug=1` shows the numbers
+  for tuning on a real phone.
