@@ -5,7 +5,7 @@
 #   .\scripts\demo_up.ps1               build the site, start tunnel + API + worker + site
 #   .\scripts\demo_up.ps1 -SkipBuild    reuse the last build (frontend\dist)
 #   .\scripts\demo_up.ps1 -NoTunnel     everything on http://127.0.0.1:4173 only
-#   .\scripts\demo_up.ps1 -Studio       demo studio mode: studio framing + retouch on white
+#   .\scripts\demo_up.ps1 -Studio       demo studio mode: AI-retouched studio portrait on a studio wall
 #                                       (NOT for official documents; see engine\studio.py)
 #
 # Needs: cloudflared (https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/
@@ -155,6 +155,6 @@ elseif ([bool]$health.demo_studio -ne [bool]$Studio) {
 
 Write-Host ""
 Write-Host "Demo address: $public" -ForegroundColor Green
-if ($Studio) { Write-Host "Studio mode: studio framing and retouch (not for official documents)." -ForegroundColor Cyan }
+if ($Studio) { Write-Host "Studio mode: retouched studio portrait, look natural (not for official documents)." -ForegroundColor Cyan }
 Write-Host "Wait for 'models loaded' in the worker window before the first photo."
 if (-not $NoTunnel) { Write-Host "Anyone with this address can use the site until you close the windows." -ForegroundColor Yellow }
