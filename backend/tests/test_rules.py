@@ -244,7 +244,8 @@ def test_api_document_gives_studio_framing_in_demo_studio_mode(client, monkeypat
                              "aspect": list(engine_config.STUDIO_ASPECT),
                              "camera_head_pct": engine_config.STUDIO_CAMERA_HEAD_PCT,
                              "closer_below_pct": engine_config.STUDIO_CAMERA_CLOSER_PCT,
-                             "back_above_pct": engine_config.STUDIO_CAMERA_BACK_PCT}
+                             "back_above_pct": engine_config.STUDIO_CAMERA_BACK_PCT,
+                             "room_head_pct": engine_config.STUDIO_CAMERA_ROOM_PCT}
     # Studio mode replaces every background with white: no "your wall must be right" notice.
     assert doc["background_notice"] is None
 

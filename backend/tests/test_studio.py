@@ -27,9 +27,9 @@ def test_studio_document_keeps_outputs_and_sets_studio_framing(slug):
     s = studio_document(doc)
     assert s.slug == doc.slug
     assert [o.model_dump() for o in s.outputs] == [o.model_dump() for o in studio_document(RULES["in-passport"]).outputs]
-    for o in s.outputs:                          # 35:45 portrait, whatever the country
+    for o in s.outputs:                          # 3:4 portrait, whatever the country
         w, h = o.pixel_size()
-        assert w / h == pytest.approx(35 / 45, abs=0.005), o.id
+        assert w / h == pytest.approx(3 / 4, abs=0.005), o.id
     assert s.edits_allowed and s.background.target == "#FFFFFF"
     lo, hi = config.STUDIO_HEAD_PCT
     assert s.head.target_pct == (lo + hi) / 2 and s.head.top == "hair"
@@ -188,3 +188,17 @@ def test_studio_look_follows_the_demo_setting(monkeypatch):
     assert studio_strength() is None
     monkeypatch.setattr(get_settings(), "demo_studio", True)
     assert studio_strength() == config.STUDIO_LOOK
+
+
+
+def test_portrait_alpha_a_hair_over_one_never_turns_black():
+    """A float32 blur of a 0/1 mask (neat_hair) gives alpha 1.0000001; the grain step's
+    (1 - alpha) ** 0.5 then gave NaN, which came out as flat black hair and neck."""
+    from engine.portrait import Prepared, finish_portrait
+
+    person = np.full((SH, SW, 3), 0.6, np.float32)
+    alpha = np.zeros((SH, SW), np.float32)
+    alpha[60:, 80:320] = np.float32(1.0000001)
+    p = Prepared(person, alpha, np.zeros((SH, SW), np.float32), _studio_face(), 0.01, {})
+    out = finish_portrait(p, config.STUDIO_LOOK)
+    assert out[100:, 120:280].min() > 60, "the person is not black"

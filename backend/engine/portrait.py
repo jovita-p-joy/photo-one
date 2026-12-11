@@ -4,7 +4,7 @@ NOT for official documents. Built from a normal laptop / phone photo in these st
 timed in the report):
 
   crop      the studio crop (crop.compute_crop with studio_document: head 40-45 %, small
-            space above the hair, mid-chest, 35:45), cut at source resolution
+            space above the hair, mid-chest, 3:4), cut at source resolution
   upscale   Real-ESRGAN x2 on the head when the output is much bigger than the source crop
   resize    to the output size (Lanczos)
   segment   MediaPipe multiclass selfie segmenter: hair / face skin / body skin masks
@@ -708,6 +708,9 @@ def prepare_portrait(image: np.ndarray, alpha: np.ndarray, foreground: np.ndarra
     a = remove_old_wall(person, a, face_out, rep)
     person, a, rep["hair"] = neat_hair(person, person, a, face_out, (0, 0))
     a, rep["islands_px"] = drop_islands(a, float(face_out.box.width))
+    # Alpha must stay in [0, 1]: finish_portrait takes (1 - alpha) ** 0.5, and a value even
+    # 1e-7 over 1 gives NaN there, which ends up as black pixels.
+    a = np.clip(a, 0.0, 1.0).astype(np.float32)
     person = refill_edge(person, a, face_out)
     t = _tick(timing, "hair", t)
 
@@ -745,7 +748,8 @@ def finish_portrait(p: Prepared, look: str) -> np.ndarray:
     if p.grain > 0:
         rng = np.random.default_rng(11)
         n = rng.normal(0.0, p.grain, (h, w)).astype(np.float32)
-        out += (n * (1.0 - p.alpha) ** 0.5)[..., None]
+        # max(0, ...): alpha 1.0000001 (float rounding) would give NaN = black pixels.
+        out += (n * np.maximum(1.0 - p.alpha, 0.0) ** 0.5)[..., None]
     out = sharpen(np.clip(out, 0.0, 1.0), p.alpha, p.skin)
     p.timing[f"look_{look}"] = round((time.perf_counter() - t) * 1000.0, 1)
     return np.clip(np.rint(out * 255.0), 0, 255).astype(np.uint8)

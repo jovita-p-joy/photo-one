@@ -416,7 +416,7 @@ export function CameraPage() {
             {docInfo && (
               <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-[13.5px]">
                 <dt className="text-ink/50">Size</dt>
-                <dd className="text-right">{studioMode ? 'Portrait 35:45' : docInfo.size}</dd>
+                <dd className="text-right">{studioMode ? 'Portrait 3:4' : docInfo.size}</dd>
                 <dt className="text-ink/50">Background</dt>
                 <dd className="text-right">{studioMode ? 'Studio wall' : docInfo.background}</dd>
               </dl>

@@ -166,7 +166,7 @@ def test_studio_portrait_end_to_end():
     assert res.ok, res.failures
     for r in res.outputs:
         h, w = r.rgb.shape[:2]
-        assert w / h == pytest.approx(35 / 45, abs=0.005)
+        assert w / h == pytest.approx(3 / 4, abs=0.005)
     digital = next(r for r in res.reports if r.kind == "digital")
     assert config.STUDIO_HEAD_PCT[0] - 1 <= digital.measured["head_pct"] <= config.STUDIO_HEAD_PCT_MAX + 1
     assert res.report()["studio"] == "natural" and "timing_ms" not in (res.finish or {})

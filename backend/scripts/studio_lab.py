@@ -120,7 +120,7 @@ figure{{margin:0}} img{{width:100%;border-radius:6px;display:block;background:#d
 figcaption{{font-weight:600;margin:6px 0 0}} pre{{font-size:11px;white-space:pre-wrap;color:#555}}
 </style><h1>Studio portrait lab</h1>
 <p>Background model: <b>{html.escape(model)}</b>. Default look: <b>{config.STUDIO_LOOK}</b>.
-Click an image for full size (1400 x 1800).</p>"""]
+Click an image for full size (1350 x 1800).</p>"""]
     for r in rows:
         figs = [f'<figure><a href="{r["src"]}"><img src="{r["src"]}"></a><figcaption>original</figcaption></figure>']
         for look in looks:

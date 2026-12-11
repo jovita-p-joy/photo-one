@@ -35,14 +35,15 @@ export const LIVE = {
   centreTol: 0.14,
 
   // ---- Demo studio mode (the API's document has `studio` set) ------------------------------
-  // The server frames a studio portrait: head ~40-45 % of a 35:45 photo, down to mid-chest.
-  // The guide frame (35:45) is as tall as the camera frame allows and the oval is sized for
+  // The server frames a studio portrait: head ~40 % of a 3:4 photo, down to mid-chest.
+  // The guide frame (3:4) is as tall as the camera frame allows and the oval is sized for
   // the head at the API's camera_head_pct (40 %) of it: about 38 % of the webcam frame, which
   // is how a person sitting at a normal laptop distance appears. The size limits come from the
   // API too, as the head's share of the CAMERA frame: "move closer" below closer_below_pct
-  // (25), "move back" above back_above_pct (60) or when the hair or chin is cut off.
+  // (20), "move back" above back_above_pct (50), when the hair or chin is cut off, or when
+  // there is no room below the chin for the chest (room_head_pct).
   studio: {
-    /** The 35:45 frame fills this share of the camera frame's height (less on a narrow frame). */
+    /** The 3:4 frame fills this share of the camera frame's height (less on a narrow frame). */
     cropFill: 0.95,
     /** "Move closer" never asks for more than this share of the guide's head (a narrow phone
      *  frame makes the guide's head small; 25 % of its height would then be too strict). */

@@ -49,7 +49,7 @@ export function guideFor(frameW: number, frameH: number, rules: GuideRules, mode
   let cropH: number;
   let sizeRange: [number, number];
   if (studio) {
-    // Studio (selfie or helper alike): the 35:45 frame as tall as the camera frame allows.
+    // Studio (selfie or helper alike): the 3:4 frame as tall as the camera frame allows.
     // Size limits = head share of the camera frame (API), never stricter than sizeMinMax.
     cropH = Math.min(LIVE.studio.cropFill * frameH, (LIVE.cropFillMaxWidth * frameW) / rules.aspect);
     const guideHead = (cropH * headPct) / 100;
@@ -152,6 +152,7 @@ const MSG = {
     manyFaces: 'Only one person in the picture, please',
     closer: 'Move a little closer',
     back: 'Move back a little',
+    chest: 'Sit back a little — show your shoulders and chest',
     sharper: 'Move a little closer — your face is too small for a sharp photo',
     sharperHint: 'For best quality, move a little closer',
     left: 'Centre your face — move left a little',
@@ -176,6 +177,7 @@ const MSG = {
     manyFaces: 'Only one person in the picture, please',
     closer: 'Step a little closer',
     back: 'Step back a little — about 1.5 m away',
+    chest: 'Step back a little — shoulders and chest in the frame',
     sharper: 'Step a little closer — the face is too small for a sharp photo',
     sharperHint: 'For best quality, step a little closer',
     left: 'Move the phone a little to the left',
@@ -255,15 +257,21 @@ export function runChecks(s: FaceSample, history: FaceSample[], guide: Guide, ru
   const h = headHeight(s);
   const size = h / guide.headH;
   const [sizeMin, sizeMax] = guide.sizeRange;
-  // Studio: also "move back" when the hair top or the chin is (nearly) out of the camera frame.
+  // Studio: also "move back" when the hair top or the chin is (nearly) out of the camera frame,
+  // or when too little of the person shows below the chin: the server's 3:4 portrait (space
+  // above the hair, head at roomHeadPct %) needs (100 - top margin) / roomHeadPct - 1 head
+  // heights below the chin, or the chest is missing and the head comes out much bigger.
   const edge = LIVE.studio.edgeMargin * h;
-  const cutOff = Boolean(rules.studio) && (s.chin.y - h < edge || s.chin.y > guide.frameH - edge);
+  const st = rules.studio;
+  const roomNeeded = st ? h * ((100 - st.topMarginPct) / st.roomHeadPct - 1) : 0;
+  const noChest = Boolean(st) && guide.frameH - s.chin.y < roomNeeded;
+  const cutOff = Boolean(st) && (s.chin.y - h < edge || s.chin.y > guide.frameH - edge || noChest);
   checks.push({
     id: 'face_size',
     passed: size >= sizeMin && size <= sizeMax && !cutOff,
     value: round(size),
     threshold: [round(sizeMin), round(sizeMax)],
-    message_for_user: size < sizeMin && !cutOff ? msg.closer : msg.back,
+    message_for_user: size < sizeMin && !cutOff ? msg.closer : noChest ? msg.chest : msg.back,
   });
 
   // 1b. Enough pixels on the head for the final photo (matters when the camera gives a small

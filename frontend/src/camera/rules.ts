@@ -25,12 +25,14 @@ type StudioDoc = {
   head_pct_max: number;
   top_margin_pct: number;
   background: string;
-  /** Guide frame width : height (35:45); oval = head at camera_head_pct of it. */
+  /** Guide frame width : height (3:4); oval = head at camera_head_pct of it. */
   aspect?: [number, number];
   camera_head_pct?: number;
   /** Head % of the CAMERA frame height below which "move closer", above which "move back". */
   closer_below_pct?: number;
   back_above_pct?: number;
+  /** "Move back" unless the frame below the chin holds a portrait with the head at this %. */
+  room_head_pct?: number;
 };
 export type RuleDoc = {
   slug: string;
@@ -66,7 +68,7 @@ export type GuideRules = {
   /** Demo studio mode: the server frames every photo as a studio portrait (head headPct of the
    *  photo, topMarginPct of it above the hair) instead of the document's head size, so the
    *  guide frames for that. null = normal document photo. */
-  studio: {headPct: number; headPctMax: number; topMarginPct: number; closerPct: number; backPct: number} | null;
+  studio: {headPct: number; headPctMax: number; topMarginPct: number; closerPct: number; backPct: number; roomHeadPct: number} | null;
   /** The background the server puts behind the person (studio white, or the document's colour
    *  when it replaces the background), for the live studio preview. null = the real wall stays. */
   background: string | null;
@@ -113,11 +115,12 @@ export function toGuide(doc: RuleDoc, subject: Subject, source: GuideRules['sour
         headPct: doc.studio.camera_head_pct ?? doc.studio.head_pct[0],
         headPctMax: doc.studio.head_pct_max,
         topMarginPct: doc.studio.top_margin_pct,
-        closerPct: doc.studio.closer_below_pct ?? 25,
-        backPct: doc.studio.back_above_pct ?? 60,
+        closerPct: doc.studio.closer_below_pct ?? 20,
+        backPct: doc.studio.back_above_pct ?? 50,
+        roomHeadPct: doc.studio.room_head_pct ?? 42,
       }
     : null;
-  // Studio: every photo is a 35:45 portrait, whatever the document's own size.
+  // Studio: every photo is a 3:4 portrait, whatever the document's own size.
   const aspect = doc.studio?.aspect ? doc.studio.aspect[0] / doc.studio.aspect[1] : w / h;
   // Same condition as the server's background replacement (engine/checks.py background_notice).
   const background = doc.studio?.background ?? (doc.edits_allowed ? (doc.background?.target ?? null) : null);
