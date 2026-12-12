@@ -5,6 +5,8 @@
 //                                          (same model the server uses), else downloaded once
 //   public/models/selfie_segmenter.tflite <- downloaded once (250 KB): the live "Studio
 //                                          preview" background (camera page only, not the server)
+//   public/models/selfie_multiclass_256x256.tflite <- downloaded once (16 MB): the browser demo's
+//                                          (/try) person cut-out, with a hair class
 // Both folders are gitignored: they are build inputs, not source.
 import {copyFileSync, existsSync, mkdirSync, statSync, writeFileSync} from 'node:fs';
 import {dirname, join, resolve} from 'node:path';
@@ -50,4 +52,18 @@ if (!existsSync(segDst)) {
   const res = await fetch(SEG_URL);
   if (!res.ok) throw new Error(`segmenter model download failed: HTTP ${res.status}`);
   writeFileSync(segDst, Buffer.from(await res.arrayBuffer()));
+}
+
+// The browser-only demo (/try, npm run build:demo) cuts the person out with the multiclass
+// selfie model: classes background, hair, body skin, face skin, clothes, others. The hair class
+// gives clean hair edges and the top of the hair for framing. Float32 is the only published
+// variant. Also fetched for the normal build (one script for both; it is only 16 MB, once).
+const MULTI_URL =
+  'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite';
+const multiDst = join(root, 'public/models/selfie_multiclass_256x256.tflite');
+if (!existsSync(multiDst)) {
+  console.log('[mediapipe] downloading selfie_multiclass_256x256.tflite (16 MB)...');
+  const res = await fetch(MULTI_URL);
+  if (!res.ok) throw new Error(`multiclass model download failed: HTTP ${res.status}`);
+  writeFileSync(multiDst, Buffer.from(await res.arrayBuffer()));
 }

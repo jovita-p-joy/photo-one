@@ -1,10 +1,5 @@
-import {StrictMode} from 'react';
-import {createRoot} from 'react-dom/client';
+import {withDemoBar} from '../demo/FullVersionOnly';
+import {mount} from '../ui/mount';
 import {StartPage} from './StartPage';
-import '../index.css';
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <StartPage />
-  </StrictMode>,
-);
+mount(withDemoBar(<StartPage />));

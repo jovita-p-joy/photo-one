@@ -1,4 +1,6 @@
+import {serverOnly} from '../demo/FullVersionOnly';
 import {RegisterPage} from './pages';
 import {mount} from '../ui/mount';
 
-mount(<RegisterPage />);
+// Demo build (no server): a friendly note instead of this page.
+mount(serverOnly('Creating an account', <RegisterPage />));

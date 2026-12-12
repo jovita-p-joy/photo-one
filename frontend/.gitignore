@@ -1,5 +1,6 @@
 node_modules
 dist
+dist-demo
 # Filled by tools/fetch-mediapipe.mjs (copied from node_modules / the backend, or downloaded)
 public/models/
 public/mediapipe/

@@ -1,10 +1,7 @@
-import {StrictMode} from 'react';
-import {createRoot} from 'react-dom/client';
+import {DEMO} from '../demo/mode';
+import {DemoFlow} from '../try/DemoFlow';
+import {mount} from '../ui/mount';
 import {CameraPage} from './CameraPage';
-import '../index.css';
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <CameraPage />
-  </StrictMode>,
-);
+// Demo build: no order to upload to; the photo is made in the browser (src/try).
+mount(DEMO ? <DemoFlow /> : <CameraPage />);

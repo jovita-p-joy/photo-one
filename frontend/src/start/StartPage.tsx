@@ -6,6 +6,7 @@ import {countries, pricing} from '../content';
 import {FlowHeader, FlowStepLine} from '../flow/FlowHeader';
 import {saveOrderId, toBackendSubject} from '../flow/order';
 import {readSelection, saveSelection, selectionQuery, type Selection} from '../flow/selection';
+import {DEMO} from '../demo/mode';
 import {aed, Spinner} from '../ui/kit';
 import {COUNTRIES, SUBJECTS, type Country} from './documents';
 
@@ -42,12 +43,19 @@ export function StartPage() {
   const c = list.find((x) => x.code === country);
   const doc = c?.docs.find((d) => d.slug === docSlug) ?? (c?.docs.length === 1 ? c.docs[0] : undefined);
   // A guest session from an earlier order on this browser already carries an email.
-  const needsEmail = me === null;
+  const needsEmail = me === null && !DEMO;
 
   // Create the order, then hand the choice + order id to the camera page (URL + sessionStorage).
   async function goToCamera(e?: FormEvent) {
     e?.preventDefault();
     if (!c || !doc || busy) return;
+    if (DEMO) {
+      // Demo build: no order (no server); the camera page makes the photo in the browser.
+      const sel: Selection = {country: c.code, doc: doc.slug, subject};
+      saveSelection(sel);
+      location.href = `/camera.html?${selectionQuery(sel)}`;
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -218,8 +226,8 @@ export function StartPage() {
                   ))}
                 </ul>
                 <div className="mt-3 flex justify-between gap-4 border-t border-bone/10 pt-2.5 text-[13.5px]">
-                  <span className="text-bone/50">{pricing.note}</span>
-                  <span className="font-semibold">{price ? aed(price) : '…'}</span>
+                  <span className="text-bone/50">{DEMO ? 'Demo: a studio portrait on white, made on your device' : pricing.note}</span>
+                  <span className="font-semibold">{DEMO ? 'Free' : price ? aed(price) : '…'}</span>
                 </div>
                 <form onSubmit={goToCamera} className="mt-3">
                   {needsEmail ? (
@@ -264,7 +272,7 @@ export function StartPage() {
                   )}
                   <button
                     type="submit"
-                    disabled={busy || me === 'loading'}
+                    disabled={busy || (me === 'loading' && !DEMO)}
                     className="mt-3 flex h-12 w-full items-center justify-center gap-2 rounded-full bg-paraiba text-[15px] font-semibold text-ink transition-colors hover:bg-pool disabled:opacity-60"
                   >
                     {busy && <Spinner className="size-4 border-ink border-t-transparent" />}

@@ -5,6 +5,7 @@
  *
  * Every failure becomes an ApiError whose `message` can be shown to the customer as-is.
  */
+import {DEMO} from '../demo/mode';
 import {MSG} from './messages';
 
 export type ErrorKind =
@@ -29,6 +30,9 @@ export class ApiError extends Error {
 type Opts = {method?: string; body?: unknown; signal?: AbortSignal};
 
 export async function api<T>(path: string, {method = 'GET', body, signal}: Opts = {}): Promise<T> {
+  // Demo build: there is no server. Callers already treat "offline" gracefully (anonymous
+  // visitor, built-in country list, advertised price), so no request is made at all.
+  if (DEMO) throw new ApiError('offline', 'Available in the full version.');
   let res: Response;
   try {
     res = await fetch(path, {
