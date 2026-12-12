@@ -124,6 +124,31 @@ To show it to someone else, `backend\scripts\demo_up.ps1` builds the site and st
 API, worker and site behind a temporary Cloudflare quick tunnel. With `-Studio` it runs a
 demo-only studio portrait look, which is not valid for official documents.
 
+## Admin panel
+
+The admin panel is part of the same site, at **`/admin`** (in development
+`http://localhost:5173/admin`). There is also a small *Staff login* link in the website
+footer. Only accounts with the admin role get in; anyone else is sent to the login page.
+
+| Section | What it does |
+|---|---|
+| **Dashboard** | Today at a glance: orders today, photos waiting for review, failed photos waiting for a retake, and payments today (plus the all-time total). Each card opens the matching list. |
+| **Review** | The queue of photos waiting for a human check, with keyboard shortcuts: <kbd>J</kbd>/<kbd>K</kbd> next/previous, <kbd>A</kbd> approve, <kbd>R</kbd> reject, <kbd>Ctrl</kbd>+<kbd>Enter</kbd> send the note to the customer. |
+| **Orders** | Search and filter by status, verdict, document and date; open an order to see its photos, checks, payment and history. |
+| **Rules** | Edit a country's document rules (size, head height, background, outputs…). Each save is a new version; any older version can be compared with the current one and restored. |
+| **Settings** | Price per document (AED), reward points, review before release, and how long download links stay valid. |
+| **Audit log** | Who changed or approved what, and when. |
+
+**Creating an admin.** Run from `backend\`. The script creates the account, or makes an
+existing account an admin:
+
+```powershell
+python scripts\create_admin.py admin@example.com
+```
+
+The password is typed at a hidden prompt, twice. It is never passed on the command line,
+printed or logged; only its hash is stored. Then log in at `/login` and open `/admin`.
+
 ## How to test
 
 ```powershell

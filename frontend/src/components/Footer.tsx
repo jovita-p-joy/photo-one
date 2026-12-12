@@ -49,7 +49,11 @@ export function Footer() {
 
         <div className="mt-8 flex flex-col gap-3 border-t border-bone/10 pt-6 text-[11.5px] text-bone/35 md:flex-row md:justify-between">
           <p>
-            © 2026 {brand.name} · {brand.collection}
+            © 2026 {brand.name} · {brand.collection} ·{' '}
+            {/* For the team: /admin sends anyone who isn't an admin to the login page. */}
+            <a href="/admin" className="underline-offset-2 transition-colors hover:text-paraiba hover:underline">
+              Staff login
+            </a>
           </p>
           <p className="max-w-[60ch]">{footer.concept}</p>
         </div>
