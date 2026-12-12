@@ -13,6 +13,39 @@ Built for a UAE client base: AED pricing, documents that UAE residents commonly 
 (UAE visa / Emirates ID, Indian passport applied from the UAE, Schengen, UK, US, Canada), and
 religious head coverings that never fail as long as the face is fully visible.
 
+## Demo site (no server)
+
+**Live demo:** *(link added after the Vercel deploy)*. The whole customer website (homepage,
+start page, camera) is built as a static site with no server, so it can be hosted for free.
+Pick a document, take a photo with the live camera guide (or upload one), and get a
+**studio portrait on white** (3:4, head about 40–45 % of the height, shoulders and upper chest
+visible), plus a **4×6 in print sheet** with cut marks.
+
+- **Same pages, same design, same code.** It's `npm run build:demo` of this frontend with
+  `VITE_DEMO=true`, which changes three things:
+  - the camera page makes the photo in the browser instead of uploading it (`src/try`);
+  - no API calls are made;
+  - pages that need the server (payment, account, login, orders, admin) say "Available in the
+    full version".
+  The rules are the real `backend/engine/rules/*.json`, bundled at build time.
+- **Runs entirely in the browser.** MediaPipe finds the face and cuts the person out
+  (multiclass selfie model, with a hair class), and canvas code does the framing and light
+  finish. The photo is never uploaded. Every page's Content-Security-Policy
+  (`connect-src 'self'`) makes sure of that.
+- **Not the full system.** There are no per-document checks against official rules, no
+  payments and no admin. A banner on every page says it's a demo, **not for official
+  applications**, and links here.
+
+```powershell
+cd frontend
+npm run build:demo      # -> frontend\dist-demo (static site, ~40 MB with models and the homepage film)
+npm run preview:demo    # http://localhost:4173/  (/try redirects to /start)
+npm run dev:demo        # HTTPS on your Wi-Fi IP, for testing on a phone
+```
+
+Deploy: Vercel, project root `frontend/`. Settings come from `frontend/vercel.json`.
+Details are in [`docs/DECISIONS.md`](docs/DECISIONS.md) under "Browser-only demo".
+
 ## Screenshots
 
 > Placeholders. Add images to `docs/screenshots/` and they show up here. Use the

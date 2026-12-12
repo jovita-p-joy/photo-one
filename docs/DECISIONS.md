@@ -1164,3 +1164,68 @@ process_studio, engine/portrait.py, and nothing else changes).
   service). Priority was Normal and unchanged, so raising it would not have helped.
   `WORKER_FULL_SPEED=false` gives the choice back to Windows (saves battery). It has no effect
   on other systems.
+
+## Browser-only demo: the whole customer site as a static deploy (2026-12-12)
+- **Update (same day):** the demo is now the whole customer site, not one `/try` page.
+  - `npm run build:demo` builds every page with `VITE_DEMO=true` (`src/demo/mode.ts`,
+    `vite.demo.config.ts`, merged from `vite.config.ts`).
+  - The homepage and start page are the real ones. The start page skips order creation.
+  - The camera page runs `src/try/DemoFlow.tsx`: the real camera page, then processing in the
+    browser, then a result page with the downloads.
+  - `api()` makes no requests in the demo: callers already handle "offline", which means an
+    anonymous visitor, the built-in country list and the advertised price.
+  - Server-only pages (pay, account, login, register, verify-email, orders, check, admin) render
+    "Available in the full version" (`serverOnly()`).
+  - `/try` redirects to `/start`.
+  - A demo banner sits on every page: floating at the bottom on the homepage, whose header is
+    fixed, and above the header elsewhere.
+  - The normal build is unchanged: `DEMO` is a constant `false` there, and none of the demo code
+    ends up in its bundles.
+  The notes below on the engine still apply.
+- **What:** a separate build of the frontend (`npm run build:demo` → `frontend/dist-demo`,
+  `vite.demo.config.ts`) with one page, `/try`, that needs no server. It is deployed on
+  Vercel (`frontend/vercel.json`). The full site and its build are unchanged.
+- **Reuse, not a copy:**
+  - The camera page takes an optional `demo` prop (rules, face tracker, what "Use this photo"
+    does, header). Without it, it's the normal step 2.
+  - The rules are `backend/engine/rules/*.json`, read by `import.meta.glob` at build time, with
+    the same `studio` block the API sends in `DEMO_STUDIO` mode.
+  - All demo numbers are in `src/try/config.ts`. The studio ones mirror `engine/config.py`
+    `STUDIO_*`.
+- **Cut-out:**
+  - **Model:** MediaPipe's multiclass selfie segmenter (16 MB). Person = 1 − background, so hair,
+    clothes and a head covering all count. Its 256 px mask would be blurry on a full photo, so:
+  - **Person region:** the segmenter only sees the framed region, so the person is large in its
+    input.
+  - **Guided filter** (fast variant: coefficients at half size): it snaps the coarse mask to the
+    photo's real edges.
+  - **Edge-colour clean-up:** the colour is replaced by the nearby person colour,
+    blur(I·α⁴)/blur(α⁴), so no grey wall rim stays on the white.
+  - **Measured on the same webcam photo:** a grey-fringe share of 26.7 % against 28.5 % for the
+    server's ISNet output.
+- **Model loading:**
+  - The 16 MB model downloads during the tips screen, with a progress bar, and is kept in Cache
+    Storage, so a second visit is instant.
+  - It falls back to the 0.25 MB selfie model if the download or creation fails, or if a test
+    run takes over `slowSegmentMs`.
+  - The face model loads when the page opens. A separate IMAGE-mode landmarker, warmed up in the
+    background, measures the still photo: switching the live one's mode cost 2–3 s per photo.
+- **Framing (decided with the user):**
+  - Base: the server's `studio_crop` (own framing, 3:4, centred on the eyes).
+  - Head under 40 %: zoom to 42 %, but keep at least 900 source px in the crop's height (at
+    most 2× upscaling); otherwise a "move closer" hint.
+  - Head over 45 %: no zoom out (there's no body below the photo to show), white only above and
+    at the sides, and a "move back" hint.
+  - Always about 8 % white above the hair.
+- **Privacy:**
+  - The photo never leaves the device. The built page has a CSP with `connect-src 'self'`.
+  - The CSP also blocks MediaPipe tasks-vision 1.3.0's built-in usage logging. It posts the task
+    name and timings, not images, to `odml.pa.googleapis.com` every 60 s, and has no option to
+    turn it off.
+  - CLAUDE.md rule 2 (watermark before payment) doesn't apply: there's no payment, and the
+    unwatermarked photo is made on the user's own device.
+- **Measured** (`npm run preview:demo`, Playwright, the user's 1920×1080 webcam photo):
+  - **Laptop:** "Use this photo" → result in 1.2–1.3 s (face 0.2 s, segmentation 0.3 s,
+    render 0.5 s).
+  - **Emulated phone** (iPhone 13 screen, CPU slowed 4×, live camera): 6.2 s.
+  - **Not yet tested** on a real iPhone or Android phone.
