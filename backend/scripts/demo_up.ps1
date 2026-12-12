@@ -78,7 +78,11 @@ function Stop-OldDemo {
         Write-Host ("Stopping old process {0}: {1}" -f $p.ProcessId, $cmd.Substring(0, [Math]::Min(100, $cmd.Length)))
         # /T: the whole tree (the worker's job processes, npm's node child); /F: no prompt.
         # A process already gone with its parent's tree just makes taskkill complain: ignored.
+        # (Windows PowerShell 5.1 turns a native program's stderr into an error record, and
+        # with $ErrorActionPreference = "Stop" that ended the whole script: so "Continue" here.)
+        $ErrorActionPreference = "Continue"
         & taskkill.exe /PID $p.ProcessId /T /F 2>&1 | Out-Null
+        $ErrorActionPreference = "Stop"
     }
     # Wait until the ports are free (a killed server releases its socket within a moment).
     foreach ($port in @(8000, $Port)) {

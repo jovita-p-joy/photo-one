@@ -62,9 +62,42 @@ class InlineExecutor:
         pass
 
 
+def full_speed() -> bool:
+    """Windows: opt THIS process out of power throttling (EcoQoS), so the engine runs at full
+    speed even when the worker's window is not in front. Windows otherwise decides by itself,
+    and on battery it puts a background window's process on the slow efficiency cores at a
+    low clock (a preview took 60-84 s instead of ~9 s). Called by the worker and by each engine
+    process it starts (the setting is per process; a process re-made after a timeout calls it
+    again). Returns True if it was set; False on other systems or with WORKER_FULL_SPEED off."""
+    import sys
+
+    if sys.platform != "win32" or not get_settings().worker_full_speed:
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    class PowerThrottlingState(ctypes.Structure):    # PROCESS_POWER_THROTTLING_STATE
+        _fields_ = [("Version", wintypes.ULONG), ("ControlMask", wintypes.ULONG),
+                    ("StateMask", wintypes.ULONG)]
+
+    process_power_throttling = 4                      # PROCESS_INFORMATION_CLASS value
+    execution_speed = 0x1                             # PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
+    k32.SetProcessInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    # ControlMask = "I decide execution speed", StateMask 0 = "do not throttle it".
+    state = PowerThrottlingState(1, execution_speed, 0)
+    ok = bool(k32.SetProcessInformation(k32.GetCurrentProcess(), process_power_throttling,
+                                        ctypes.byref(state), ctypes.sizeof(state)))
+    if not ok:
+        log.warning("could not opt out of power throttling (error %d)", ctypes.get_last_error())
+    return ok
+
+
 def warm_models() -> None:
     """Pool initializer: load the models once per child process, before the first job."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s child %(levelname)s %(message)s")
+    full_speed()                     # this child does the engine work: never throttled
     try:
         from engine.background import get_bg_session
         from engine.face import get_landmarker
@@ -420,6 +453,7 @@ def main(argv: list[str] | None = None) -> None:
     except Exception:  # noqa: BLE001 - never stop the worker from starting; retried next start
         log.exception("startup recovery of stuck paid orders failed")
     s_cfg = get_settings()
+    log.info("power throttling: %s", "off (full speed)" if full_speed() else "left to the system")
     executor = PoolExecutor()
     log.info("worker started (job types: %s, timeout %ss, max attempts %d). Ctrl+C to stop.",
              ", ".join(only or HANDLERS), s_cfg.job_timeout_s, s_cfg.job_max_attempts)

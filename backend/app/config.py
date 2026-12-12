@@ -74,6 +74,11 @@ class Settings(BaseSettings):
     # Wait before retry n (1-based); the last value repeats.
     job_retry_backoff_s: list[int] = [10, 60]
     worker_poll_s: float = 1.0
+    # Windows only: the worker and its engine process opt out of power throttling (EcoQoS).
+    # On battery Windows runs a process whose window is not in front on the slow efficiency
+    # cores: a preview took 60-84 s instead of ~9 s (laptop i5-1335U, see docs/DECISIONS.md).
+    # False = let Windows decide (saves battery, slow previews). No effect on other systems.
+    worker_full_speed: bool = True
     # Final files (after payment / admin approval) are re-made with this background model
     # by a render_final job; empty = no final render, the files made with the preview model
     # (engine BG_MODEL) are released at once. Default: engine/config.py FINAL_BG_MODEL (the 8-bit

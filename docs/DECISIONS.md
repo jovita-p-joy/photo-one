@@ -1147,3 +1147,20 @@ process_studio, engine/portrait.py, and nothing else changes).
 - **Measured** (latest upload, 1920 x 1080, laptop CPU, models warm): 7.4 s per job
   (background model 2.4 s, foreground 0.6 s, crop + white + finish + files + verify 2.0 s);
   was 36-44 s.
+
+## Worker opts out of Windows power throttling (2026-12-12)
+- **Problem:** in the demo, upload to preview took 60-84 s, but the same job took 6-9 s run
+  by hand. Windows 11 decides per process whether to throttle it (EcoQoS: slow efficiency
+  cores, low clock). On this laptop (i5-1335U), on battery, the worker's console window was
+  never in front, so its engine process was throttled.
+- **Evidence** (same photo, studio mode, models warm, launcher window behind VS Code):
+  60.5-83.5 s with the system deciding (on battery). Opting the running processes out by hand
+  gave 8.0-10.3 s. A worker in a window in front gave 8.5-9.1 s. After the fix: 5.5-8.5 s.
+  Plugged in with the system deciding: 10.5-14.2 s.
+- **Fix:** `app/worker.py full_speed()` calls `SetProcessInformation(ProcessPowerThrottling)`
+  with "execution speed: not throttled" in the worker and in every engine process
+  (`warm_models`, so a process re-made after a timeout gets it too). It is in the worker, not
+  the launcher, so it holds however the worker is started (`demo_up.ps1`, a terminal, a
+  service). Priority was Normal and unchanged, so raising it would not have helped.
+  `WORKER_FULL_SPEED=false` gives the choice back to Windows (saves battery). It has no effect
+  on other systems.
