@@ -63,8 +63,9 @@ export type GuideRules = {
   eyesOpenRequired: boolean;
   poseRelaxed: boolean;
   tips: string[];
-  /** "api" = live rules from the server, "builtin" = the fallback copy below. */
-  source: 'api' | 'builtin';
+  /** "api" = live rules from the server, "builtin" = the fallback copy below, "bundled" = the
+   *  browser demo's copy of the rule JSON (src/try/rules.ts). */
+  source: 'api' | 'builtin' | 'bundled';
   /** Demo studio mode: the server frames every photo as a studio portrait (head headPct of the
    *  photo, topMarginPct of it above the hair) instead of the document's head size, so the
    *  guide frames for that. null = normal document photo. */

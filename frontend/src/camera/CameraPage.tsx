@@ -58,6 +58,24 @@ function saveStudioPreview(on: boolean) {
   }
 }
 
+/**
+ * The browser-only demo (/try) reuses this page without an order or a server: it passes the
+ * rules, a face tracker it keeps for the still photo, and what "Use this photo" does. Without
+ * `demo` the page is the normal step 2 of the order flow.
+ */
+export type CameraDemo = {
+  rules: GuideRules;
+  /** Created (and closed) by the demo page; the camera page only uses it. */
+  tracker: FaceTracker | null;
+  trackerFailed: boolean;
+  onUse: (photo: Photo) => void;
+  onBack: () => void;
+  /** Header above the page (the demo banner). */
+  header: ReactNode;
+  /** Extra line on the tips card (the demo's model download progress). */
+  tipsExtra?: ReactNode;
+};
+
 function saveMode(mode: CaptureMode) {
   try {
     sessionStorage.setItem(MODE_KEY, mode);
@@ -71,11 +89,13 @@ function saveMode(mode: CaptureMode) {
  * The live guide runs entirely in the browser. "Use this photo" uploads it to the order and
  * waits for the server's check, then opens the check page (step 3).
  */
-export function CameraPage() {
+export function CameraPage({demo}: {demo?: CameraDemo} = {}) {
   const [phase, setPhase] = useState<Phase>('intro');
-  const [rules, setRules] = useState<GuideRules | null | 'loading'>(selection ? 'loading' : null);
-  const [tracker, setTracker] = useState<FaceTracker | null>(null);
-  const [trackerFailed, setTrackerFailed] = useState(false);
+  const [rules, setRules] = useState<GuideRules | null | 'loading'>(demo ? demo.rules : selection ? 'loading' : null);
+  const [ownTracker, setTracker] = useState<FaceTracker | null>(null);
+  const [ownTrackerFailed, setTrackerFailed] = useState(false);
+  const tracker = demo ? demo.tracker : ownTracker;
+  const trackerFailed = demo ? demo.trackerFailed : ownTrackerFailed;
   const [photo, setPhoto] = useState<Photo | null>(null);
   const [frame, setFrame] = useState<{w: number; h: number} | null>(null);
   const [capturing, setCapturing] = useState(false);
@@ -89,15 +109,17 @@ export function CameraPage() {
   const reviewHeadingRef = useRef<HTMLHeadingElement>(null);
   const [send, setSend] = useState<Send | null>(null);
   const sendAbort = useRef<AbortController | null>(null);
-  const retakeReasons = useRetakeReasons();
+  const orderRetakeReasons = useRetakeReasons();
+  const retakeReasons = demo ? [] : orderRetakeReasons;
   const [studioPreview, setStudioPreview] = useState(readStudioPreview);
 
   // Rules (API or built-in) and the face model load in the background while the intro shows.
   useEffect(() => {
-    if (!selection) return;
+    if (demo || !selection) return;
     loadRules(selection.doc, selection.subject).then(setRules);
   }, []);
   useEffect(() => {
+    if (demo) return; // the demo page owns its tracker
     let alive = true;
     let made: FaceTracker | null = null;
     FaceTracker.create()
@@ -177,7 +199,8 @@ export function CameraPage() {
     setSend(null);
     setPhoto(await photoFromFile(file));
     // Wrong type / too big / empty: say so straight away, not after "Use this photo".
-    const problem = await precheck(file);
+    // (The demo processes it in the browser: only a picture it can decode matters there.)
+    const problem = demo ? null : await precheck(file);
     if (problem) {
       setSend({stage: 'error', message: problem, retry: false});
       setPhase('checking');
@@ -186,6 +209,7 @@ export function CameraPage() {
 
   // "Use this photo": upload (with progress), then poll until the worker has checked it.
   async function sendPhoto() {
+    if (demo && photo) return demo.onUse(photo);
     if (!photo || !orderId) return;
     setPhase('checking');
     const problem = await precheck(photo.blob);
@@ -220,7 +244,7 @@ export function CameraPage() {
         : (ui.instruction ?? 'Perfect — hold still');
   const announced = useAnnounce(phase === 'live' ? (ui.countdown != null ? 'Taking photo, hold still' : ui.hint ? `${instruction}. ${ui.hint}` : instruction) : null);
 
-  if (!selection || rules === null || !orderId) {
+  if (!demo && (!selection || rules === null || !orderId)) {
     return (
       <Shell>
         <Panel className="mx-auto mt-6 max-w-[520px] p-6 text-center">
@@ -236,8 +260,10 @@ export function CameraPage() {
     );
   }
 
-  const docInfo = COUNTRIES.flatMap((c) => c.docs).find((d) => d.slug === selection.doc);
-  const docName = docRules?.name ?? docInfo?.name ?? selection.doc;
+  const docInfo = demo ? undefined : COUNTRIES.flatMap((c) => c.docs).find((d) => d.slug === selection?.doc);
+  const docName = docRules?.name ?? docInfo?.name ?? selection?.doc ?? '';
+  // Demo: buttons instead of links back to the start page (it is one page there).
+  const back = demo ? {onClick: (e: React.MouseEvent) => (e.preventDefault(), demo.onBack())} : {};
   // Demo studio mode: a studio portrait, not this document's photo (no passport size or tips).
   const studioMode = Boolean(docRules?.studio);
   const uploadButton = (cls = '') => (
@@ -247,7 +273,7 @@ export function CameraPage() {
   );
 
   return (
-    <Shell>
+    <Shell header={demo?.header}>
       {/* Hidden file input shared by every "upload" button. accept includes HEIC (iPhone). */}
       <input
         ref={fileRef}
@@ -270,7 +296,7 @@ export function CameraPage() {
         {/* ---------------- stage: camera / review / checking ---------------- */}
         <section className="flex min-h-0 flex-1 flex-col short-landscape:flex-row short-landscape:gap-3" aria-label="Camera">
           <div className="mb-2 flex items-baseline justify-between gap-3 short-landscape:hidden">
-            <FlowStepLine current={1} className="shrink-0 whitespace-nowrap" />
+            {demo ? <span /> : <FlowStepLine current={1} className="shrink-0 whitespace-nowrap" />}
             <p className="min-w-0 truncate text-[13px] font-medium text-ink/70 lg:hidden">{docName}</p>
           </div>
           {retakeReasons.length > 0 && (phase === 'intro' || phase === 'live') && <RetakeBanner reasons={retakeReasons} />}
@@ -322,7 +348,7 @@ export function CameraPage() {
                       {ui.countdown}
                     </span>
                   )}
-                  {docRules?.source === 'builtin' && (
+                  {docRules?.source === 'builtin' && !demo && (
                     <p className={`absolute left-2 rounded-full bg-ink/60 px-2.5 py-1 text-[11px] text-bone/85 ${backdropColour ? 'bottom-14' : 'bottom-2'}`}>Using built-in rules (server offline)</p>
                   )}
                   {backdropColour && (
@@ -350,6 +376,12 @@ export function CameraPage() {
                     onMode={chooseMode}
                     onStart={startCamera}
                     upload={uploadButton('text-ink/70 underline-offset-4 hover:underline')}
+                    extra={demo?.tipsExtra}
+                    note={
+                      demo
+                        ? 'Everything runs on this device — your photo is never uploaded.'
+                        : 'Your camera is used only on this page; nothing is sent until you choose a photo.'
+                    }
                   />
                 </Centered>
               )}
@@ -390,7 +422,7 @@ export function CameraPage() {
 
           {/* ---------------- controls: under the stage, or beside it on a phone in landscape ---------------- */}
           <div className="short-landscape:flex short-landscape:w-[190px] short-landscape:shrink-0 short-landscape:flex-col short-landscape:justify-center">
-            <a href="/start.html" className="hidden min-h-11 items-center text-[13.5px] font-medium text-ink/60 short-landscape:inline-flex">
+            <a href="/start.html" {...back} className="hidden min-h-11 items-center text-[13.5px] font-medium text-ink/60 short-landscape:inline-flex">
               ← Back
             </a>
             <Controls
@@ -413,15 +445,15 @@ export function CameraPage() {
           <Panel className="p-5">
             <p className="text-[11.5px] font-semibold tracking-[0.08em] text-paraiba-deep uppercase">Your photo</p>
             <p className="display mt-1 text-[26px] leading-tight">{docName}</p>
-            {docInfo && (
+            {(docInfo || demo) && (
               <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-[13.5px]">
                 <dt className="text-ink/50">Size</dt>
-                <dd className="text-right">{studioMode ? 'Portrait 3:4' : docInfo.size}</dd>
+                <dd className="text-right">{studioMode ? 'Portrait 3:4' : docInfo?.size}</dd>
                 <dt className="text-ink/50">Background</dt>
-                <dd className="text-right">{studioMode ? 'White' : docInfo.background}</dd>
+                <dd className="text-right">{studioMode ? 'White' : docInfo?.background}</dd>
               </dl>
             )}
-            <a href={`/start.html?${selectionQuery(selection)}`} className="mt-3 inline-flex min-h-11 items-center text-[13.5px] font-medium text-ink/60 hover:text-ink">
+            <a href={selection ? `/start.html?${selectionQuery(selection)}` : '/start.html'} {...back} className="mt-3 inline-flex min-h-11 items-center text-[13.5px] font-medium text-ink/60 hover:text-ink">
               Change document
             </a>
           </Panel>
@@ -490,12 +522,10 @@ function StudioToggle({on, loading, onChange}: {on: boolean; loading: boolean; o
 }
 
 /** Page frame: header + a main area exactly one screen high (the camera never scrolls away). */
-function Shell({children}: {children: ReactNode}) {
+function Shell({children, header}: {children: ReactNode; header?: ReactNode}) {
   return (
     <div className="flex h-svh flex-col bg-canvas text-ink">
-      <div className="short-landscape:hidden">
-        <FlowHeader current={1} backHref="/start.html" backLabel="← Back" />
-      </div>
+      <div className="short-landscape:hidden">{header ?? <FlowHeader current={1} backHref="/start.html" backLabel="← Back" />}</div>
       <main className="mx-auto flex min-h-0 w-full max-w-[1240px] flex-1 flex-col px-3 pt-3 pb-3 sm:px-5 md:px-8 md:pt-5 md:pb-6 short-landscape:pt-2 short-landscape:pb-2">
         {children}
       </main>
@@ -604,8 +634,17 @@ const TIPS: {icon: string; title: string; body: string}[] = [
   {icon: '◡', title: 'Neutral face', body: 'mouth closed, eyes open, look straight into the lens.'},
 ];
 
-function TipsCard(props: {docName: string; tips: string[]; mode: CaptureMode; onMode: (m: CaptureMode) => void; onStart: () => void; upload: ReactNode}) {
-  const {docName, tips, mode, onMode, onStart, upload} = props;
+function TipsCard(props: {
+  docName: string;
+  tips: string[];
+  mode: CaptureMode;
+  onMode: (m: CaptureMode) => void;
+  onStart: () => void;
+  upload: ReactNode;
+  note: string;
+  extra?: ReactNode;
+}) {
+  const {docName, tips, mode, onMode, onStart, upload, note, extra} = props;
   const helperTip =
     mode === 'helper'
       ? {icon: '⇆', title: 'Someone else holds the phone', body: 'about 1.5 m away (two steps), at eye level.'}
@@ -659,7 +698,8 @@ function TipsCard(props: {docName: string; tips: string[]; mode: CaptureMode; on
           Start camera
         </button>
         <div className="mt-1 text-center">{upload}</div>
-        <p className="text-center text-[11.5px] text-ink/45 short:hidden">Your camera is used only on this page; nothing is sent until you choose a photo.</p>
+        <p className="text-center text-[11.5px] text-ink/45 short:hidden">{note}</p>
+        {extra}
       </div>
     </div>
   );

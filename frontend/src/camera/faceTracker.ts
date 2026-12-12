@@ -18,11 +18,11 @@ const FACE_EDGE_LEFT = 454;
 const WASM_PATH = new URL('./mediapipe/wasm', document.baseURI).href;
 const MODEL_PATH = new URL('./models/face_landmarker.task', document.baseURI).href;
 
-async function createLandmarker(): Promise<FaceLandmarker> {
+async function createLandmarker(runningMode: 'VIDEO' | 'IMAGE' = 'VIDEO'): Promise<FaceLandmarker> {
   const fileset = await FilesetResolver.forVisionTasks(WASM_PATH);
   const options = (delegate: 'GPU' | 'CPU') => ({
     baseOptions: {modelAssetPath: MODEL_PATH, delegate},
-    runningMode: 'VIDEO' as const,
+    runningMode,
     numFaces: 2, // 2, so we can tell the customer when someone else is in the picture
     outputFaceBlendshapes: true, // eyeBlink scores
     outputFacialTransformationMatrixes: true, // head pose
@@ -61,6 +61,9 @@ export class FaceTracker {
   // frame at 48x48 (squashed to a square: only brightness is read, not shapes).
   private lumaCtx = smallCanvas(FACE_GRID);
   private bgCtx = smallCanvas(BG_GRID);
+  // A second landmarker in IMAGE mode for still photos (detectImage). Switching the live one's
+  // mode back and forth rebuilds its graph each time (~3 s measured), so it gets its own.
+  private still: Promise<FaceLandmarker> | null = null;
 
   private constructor(private landmarker: FaceLandmarker) {}
 
@@ -86,7 +89,7 @@ export class FaceTracker {
       } catch {
         return; // e.g. the frame size changed mid-rotation; the next frame works
       }
-      onSample(this.toSample(result, video));
+      onSample(this.toSample(result, video, video.videoWidth, video.videoHeight));
     };
     this.schedule(tick);
   }
@@ -101,6 +104,34 @@ export class FaceTracker {
   close(): void {
     this.stop();
     this.landmarker.close();
+    void this.still?.then((l) => l.close()).catch(() => undefined);
+  }
+
+  /** Start loading the still-photo landmarker in the background (the model file is cached). */
+  prepareStill(): void {
+    // One detection on a blank picture right away: the first call sets up the GPU pipeline
+    // (~2 s measured), better while the person reads the tips than after "Use this photo".
+    this.still ??= createLandmarker('IMAGE').then((l) => {
+      const c = document.createElement('canvas');
+      c.width = c.height = 64;
+      c.getContext('2d')!.fillRect(0, 0, 64, 64);
+      l.detect(c);
+      return l;
+    });
+  }
+
+  /**
+   * One still photo (canvas or decoded bitmap), measured by the same code as the live frames.
+   * Also returns every landmark in photo pixels (the browser demo frames with them).
+   */
+  async detectImage(image: HTMLCanvasElement | ImageBitmap): Promise<{sample: FaceSample; landmarks: Pt[]}> {
+    this.prepareStill();
+    const landmarker = await this.still!;
+    const W = image.width;
+    const H = image.height;
+    const r = landmarker.detect(image);
+    const lm = r.faceLandmarks.length === 1 ? r.faceLandmarks[0] : [];
+    return {sample: this.toSample(r, image, W, H), landmarks: lm.map((p) => ({x: p.x * W, y: p.y * H}))};
   }
 
   // requestVideoFrameCallback fires once per NEW camera frame (Chrome, Safari 15.4+);
@@ -111,9 +142,9 @@ export class FaceTracker {
     else this.raf = requestAnimationFrame(tick);
   }
 
-  private toSample(r: FaceLandmarkerResult, video: HTMLVideoElement): FaceSample {
-    const W = video.videoWidth;
-    const H = video.videoHeight;
+  /** One detection as a FaceSample. `src` is what was detected on (video frame or still photo),
+   *  W x H its size in pixels. */
+  private toSample(r: FaceLandmarkerResult, src: Source, W: number, H: number): FaceSample {
     const lm = r.faceLandmarks[0];
     const zero = {x: 0, y: 0};
     if (r.faceLandmarks.length !== 1 || !lm) {
@@ -132,7 +163,7 @@ export class FaceTracker {
       yaw: pose.yaw,
       pitch: pose.pitch,
       blink: Math.max(score('eyeBlinkLeft'), score('eyeBlinkRight')),
-      light: this.light(video, px(FACE_EDGE_RIGHT).x, px(FACE_EDGE_LEFT).x, px(FOREHEAD_TOP).y, px(CHIN).y),
+      light: this.light(src, W, H, px(FACE_EDGE_RIGHT).x, px(FACE_EDGE_LEFT).x, px(FOREHEAD_TOP).y, px(CHIN).y),
     };
   }
 
@@ -142,12 +173,10 @@ export class FaceTracker {
    * background are left out), as a whole and as its image-left and image-right halves.
    * Background: the frame beside and above the head, above the chin (below it is the body).
    */
-  private light(video: HTMLVideoElement, x0: number, x1: number, y0: number, y1: number): LightSample | null {
+  private light(src: Source, W: number, H: number, x0: number, x1: number, y0: number, y1: number): LightSample | null {
     const ctx = this.lumaCtx;
     const bgCtx = this.bgCtx;
     if (!ctx || !bgCtx) return null;
-    const W = video.videoWidth;
-    const H = video.videoHeight;
     const left = Math.min(x0, x1);
     const w = Math.abs(x1 - x0);
     const h = y1 - y0;
@@ -158,7 +187,7 @@ export class FaceTracker {
     if (sw < 4 || sh < 4) return null;
 
     // Face: mean of each half of the 32x32 copy.
-    ctx.drawImage(video, sx, sy, sw, sh, 0, 0, FACE_GRID, FACE_GRID);
+    ctx.drawImage(src, sx, sy, sw, sh, 0, 0, FACE_GRID, FACE_GRID);
     const face = ctx.getImageData(0, 0, FACE_GRID, FACE_GRID).data;
     let sumL = 0;
     let sumR = 0;
@@ -172,7 +201,7 @@ export class FaceTracker {
     // Background: every cell of the 48x48 copy whose centre is above the chin and outside the
     // head (the face box widened by half a face each side and raised for hair or a head
     // covering).
-    bgCtx.drawImage(video, 0, 0, W, H, 0, 0, BG_GRID, BG_GRID);
+    bgCtx.drawImage(src, 0, 0, W, H, 0, 0, BG_GRID, BG_GRID);
     const bg = bgCtx.getImageData(0, 0, BG_GRID, BG_GRID).data;
     const headL = left - w * 0.5;
     const headR = left + w * 1.5;
@@ -200,6 +229,9 @@ export class FaceTracker {
     };
   }
 }
+
+/** What a sample is measured on: a camera frame or a still photo. */
+type Source = HTMLVideoElement | HTMLCanvasElement | ImageBitmap;
 
 const FACE_GRID = 32;
 const BG_GRID = 48;
