@@ -3,8 +3,10 @@
  * framing -> light finish -> digital JPEG + 4x6 print sheet. Nothing leaves the device.
  *
  * Order (each step's reason is in its module):
- * 1. decode (EXIF rotation applied by the browser), long side <= TRY.maxSidePx;
- * 2. face landmarks + the still checks (checks.ts); no single face = stop here;
+ * 1. decode at FULL resolution, the right way up (camera/decode.ts, HEIC too); never scaled
+ *    down or re-compressed before processing: the crop is resampled once, straight to output;
+ * 2. face landmarks (on a smaller copy, positions scaled back) + the still checks (checks.ts);
+ *    no single face = stop here;
  * 3. a first framing from a rough hair top (landmarks), to know which part of the photo to
  *    segment: the segmenter then sees the person large, not a whole wide frame in 256 px;
  * 4. segment that part; the real top of the hair (or head covering) from the mask; final framing;
@@ -15,6 +17,7 @@
 import type {Check, Pt} from '../camera/liveChecks';
 import type {FaceTracker} from '../camera/faceTracker';
 import type {GuideRules} from '../camera/rules';
+import {decodePhoto, detectionCopy, UnreadablePhoto} from '../camera/decode';
 import {blocking, stillChecks} from './checks';
 import {TRY} from './config';
 import {exposure, gainTables, luma, whiteBalance} from './finish';
@@ -58,19 +61,22 @@ export async function processPhoto(blob: Blob, tracker: FaceTracker, seg: Segmen
     t = now;
   };
 
-  // 1. Decode.
+  // 1. Decode (full resolution).
   const src = await decode(blob);
   const W = src.width;
   const H = src.height;
   lap('decode');
 
-  // 2. Face + checks.
-  const {sample, landmarks} = await tracker.detectImage(src);
-  const checks = stillChecks(sample, W, H, rules);
+  // 2. Face + checks, on the detection copy; landmarks scaled to full-resolution pixels.
+  const det = await detectionCopy(src, TRY.detectMaxSidePx);
+  const {sample, landmarks: lmSmall} = await tracker.detectImage(det.image);
+  const checks = stillChecks(sample, det.image.width, det.image.height, rules);
+  if (det.image !== src) det.image.close();
   lap('face');
-  if (blocking(checks).length || landmarks.length === 0) return {checks, out: null, timings};
+  if (blocking(checks).length || lmSmall.length === 0) return {checks, out: null, timings};
+  const landmarks = lmSmall.map((p) => ({x: p.x * det.scale, y: p.y * det.scale}));
 
-  const eyeX = (sample.rightEye.x + sample.leftEye.x) / 2;
+  const eyeX = ((sample.rightEye.x + sample.leftEye.x) / 2) * det.scale;
   const chinY = landmarks[CHIN].y;
   const foreheadY = landmarks[FOREHEAD_TOP].y;
   const faceH = chinY - foreheadY;
@@ -106,23 +112,12 @@ export async function processPhoto(blob: Blob, tracker: FaceTracker, seg: Segmen
 
 // ------------------------------------------------------------------ steps
 
-async function decode(blob: Blob): Promise<HTMLCanvasElement> {
-  let bmp: ImageBitmap;
+async function decode(blob: Blob): Promise<ImageBitmap> {
   try {
-    // imageOrientation 'from-image': phone photos come out the right way up (EXIF rotation).
-    bmp = await createImageBitmap(blob, {imageOrientation: 'from-image'});
-  } catch {
-    throw new PhotoError("This photo can't be opened in this browser. Please choose a JPEG or PNG (on an iPhone, photos are converted for you).");
+    return await decodePhoto(blob);
+  } catch (e) {
+    throw e instanceof UnreadablePhoto ? new PhotoError(e.message) : e;
   }
-  const s = Math.min(1, TRY.maxSidePx / Math.max(bmp.width, bmp.height));
-  const c = document.createElement('canvas');
-  c.width = Math.round(bmp.width * s);
-  c.height = Math.round(bmp.height * s);
-  const g = c.getContext('2d', {willReadFrequently: true})!;
-  g.imageSmoothingQuality = 'high';
-  g.drawImage(bmp, 0, 0, c.width, c.height);
-  bmp.close();
-  return c;
 }
 
 type Rect = {x: number; y: number; w: number; h: number};
@@ -139,7 +134,7 @@ function clipRect(r: Rect, W: number, H: number): Rect {
 /** Person confidence (0-1) over `region`, at the segmenter input size. Multiclass model:
  *  1 - background (so hair, skin, clothes and accessories such as a head covering all count
  *  as person); light model: its one person mask. */
-function segment(seg: Segmenter, src: HTMLCanvasElement, region: Rect): Mask {
+function segment(seg: Segmenter, src: ImageBitmap, region: Rect): Mask {
   const s = Math.min(1, TRY.matte.segInputPx / Math.max(region.w, region.h));
   const c = document.createElement('canvas');
   c.width = Math.max(1, Math.round(region.w * s));
@@ -178,7 +173,7 @@ function hairTop(mask: Mask, region: Rect, eyeX: number, faceW: number, forehead
 }
 
 /** The finished photo at the digital size: cut-out, finish and composite on white. */
-function render(src: HTMLCanvasElement, mask: Mask, region: Rect, f: Framing, landmarks: Pt[]): HTMLCanvasElement {
+function render(src: ImageBitmap, mask: Mask, region: Rect, f: Framing, landmarks: Pt[]): HTMLCanvasElement {
   const OW = TRY.digital.width;
   const OH = TRY.digital.height;
   const k = OH / f.h; // photo pixels -> output pixels

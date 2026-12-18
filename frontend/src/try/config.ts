@@ -31,11 +31,12 @@ export const TRY = {
     backAbovePct: 45,
   },
 
-  /** Decoded photos are scaled down to this long side first (phone memory, speed). */
-  maxSidePx: 2048,
+  /** Photos are processed at full resolution. Only the FACE DETECTION gets a copy with at most
+   *  this long side (its model works at 256 px; a 24 MP texture can exceed a phone GPU's limit). */
+  detectMaxSidePx: 2048,
 
   /** The files: same sizes as engine/config.py STUDIO_OUTPUTS. */
-  digital: {width: 1350, height: 1800, jpegQuality: 0.92},
+  digital: {width: 1350, height: 1800, jpegQuality: 0.95},
   print: {widthMm: 30, heightMm: 40},
 
   /** 4 x 6 inch print sheet, same layout numbers as engine/config.py SHEET_*. */
