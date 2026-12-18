@@ -2,3 +2,4 @@
 import './oval.test';
 import './framing.test';
 import './gate.test';
+import './still.test';

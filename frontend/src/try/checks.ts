@@ -8,7 +8,8 @@
  * Blocking ("fail"): one face, eyes open, head straight. The light checks are advice
  * ("warn"): the finish already corrects small exposure problems.
  */
-import {guideFor, runChecks, type Check, type CheckId, type FaceSample} from '../camera/liveChecks';
+import {LIVE} from '../camera/config';
+import {guideFor, headHeight, runChecks, type Check, type CheckId, type FaceSample} from '../camera/liveChecks';
 import type {GuideRules} from '../camera/rules';
 
 const KEEP: Partial<Record<CheckId, {fail: string; level: 'fail' | 'warn'}>> = {
@@ -24,6 +25,7 @@ const KEEP: Partial<Record<CheckId, {fail: string; level: 'fail' | 'warn'}>> = {
 /** Friendly name of each check, for the result list. */
 export const CHECK_LABEL: Partial<Record<CheckId, string>> = {
   face_count: 'One face',
+  face_size: 'Whole head, close enough',
   eyes_open: 'Eyes open',
   roll: 'Head straight',
   yaw_pitch: 'Looking at the camera',
@@ -34,9 +36,10 @@ export const CHECK_LABEL: Partial<Record<CheckId, string>> = {
 
 export function stillChecks(sample: FaceSample, imgW: number, imgH: number, rules: GuideRules): Check[] {
   const guide = guideFor(imgW, imgH, rules, 'selfie');
-  // Movement needs a history; a single photo has none, and the size/centring checks are about
-  // the camera frame (the demo frames the photo itself), so only the KEEP checks are used.
-  return runChecks(sample, [sample], guide, rules)
+  // Movement needs a history; a single photo has none, and the live size/centring checks are
+  // about the camera's oval (the photo is framed afterwards), so only the KEEP checks are
+  // used, plus framingCheck below.
+  const checks = runChecks(sample, [sample], guide, rules)
     .filter((c) => c.id in KEEP)
     .map((c) => {
       const k = KEEP[c.id]!;
@@ -48,6 +51,34 @@ export function stillChecks(sample: FaceSample, imgW: number, imgH: number, rule
           : k.fail;
       return {...c, level: c.level === 'warn' ? 'warn' : k.level, message_for_user: c.passed ? '' : message};
     });
+  if (sample.faces === 1) checks.splice(1, 0, framingCheck(sample, imgW, imgH));
+  return checks;
+}
+
+/**
+ * Is the whole head in the photo, and was it taken close enough? Head = hair top to chin,
+ * estimated like the live guide (LIVE.headFromEyeChin x eyes-to-chin).
+ * - Top of the head or the chin outside the photo: blocking (no document photo can be made).
+ * - Head small for the photo (from far away): a hint only (LIVE.still).
+ */
+export function framingCheck(sample: FaceSample, imgW: number, imgH: number): Check & {level: 'fail' | 'warn'} {
+  const h = headHeight(sample);
+  const top = sample.chin.y - h;
+  const cut = top < -LIVE.still.cutOffTolerance * h || sample.chin.y > imgH;
+  const pct = (100 * h) / Math.max(imgW, imgH);
+  const far = pct < LIVE.still.farBelowLongSidePct;
+  return {
+    id: 'face_size',
+    passed: !cut && !far,
+    value: Math.round(pct),
+    threshold: LIVE.still.farBelowLongSidePct,
+    message_for_user: cut
+      ? 'Part of your head is cut off — hold the camera a little further away so your whole head and shoulders show.'
+      : far
+        ? "Taken from quite far away — hold the phone at arm's length for a sharper photo."
+        : '',
+    level: cut ? 'fail' : 'warn',
+  };
 }
 
 /** The checks that stop the downloads (the photo must be taken again). */

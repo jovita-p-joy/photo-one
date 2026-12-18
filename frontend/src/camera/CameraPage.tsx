@@ -16,6 +16,9 @@ import {loadRules, type GuideRules} from './rules';
 import {StudioBackdrop} from './studioBackdrop';
 import {CAMERA_ERROR_TEXT, useCamera} from './useCamera';
 import {IS_PHONE} from '../lib/device';
+import {blocking} from '../try/checks';
+import {useQuickCheck, type QuickCheck} from './useQuickCheck';
+import {PhoneHandoff} from './PhoneHandoff';
 import {useLiveGuide} from './useLiveGuide';
 
 /** intro: the tips screen with the mode choice, before the "Start camera" tap · live: camera on · review: photo taken or uploaded ·
@@ -107,6 +110,8 @@ export function CameraPage({demo}: {demo?: CameraDemo} = {}) {
   const mirrored = facing === 'user' || (facing === null && mode === 'selfie');
   const view = useMemo<View>(() => ({mode, mirrored, phone: IS_PHONE}), [mode, mirrored]);
   const fileRef = useRef<HTMLInputElement>(null);
+  // Phones: the phone's own camera app (full-resolution still, the phone's own processing).
+  const nativeRef = useRef<HTMLInputElement>(null);
   const reviewHeadingRef = useRef<HTMLHeadingElement>(null);
   const [send, setSend] = useState<Send | null>(null);
   const sendAbort = useRef<AbortController | null>(null);
@@ -146,6 +151,10 @@ export function CameraPage({demo}: {demo?: CameraDemo} = {}) {
   }, [videoRef]);
 
   const docRules = rules === 'loading' ? null : rules;
+  // Checked on this device right after it is taken / chosen (useQuickCheck.ts).
+  const quick = useQuickCheck(photo, tracker, docRules, (p, preview) =>
+    setPhoto((cur) => (cur && cur.blob === p.blob ? {...cur, ...preview} : cur)),
+  );
   const live = phase === 'live' && cam.status === 'live';
   // The colour the server will put behind the person (null: the real wall stays, no preview).
   const backdropColour = docRules?.background ?? null;
@@ -189,16 +198,16 @@ export function CameraPage({demo}: {demo?: CameraDemo} = {}) {
     sendAbort.current?.abort();
     setSend(null);
     setPhoto(null);
-    if (photo?.source === 'upload') {
-      setPhase('intro'); // what shows if the file picker is cancelled
-      fileRef.current?.click();
+    if (photo?.source === 'upload' || photo?.source === 'native') {
+      setPhase('intro'); // what shows if the file picker / camera app is cancelled
+      (photo.source === 'native' ? nativeRef : fileRef).current?.click();
     } else startCamera();
   }
-  async function onFile(file: File | undefined) {
+  async function onFile(file: File | undefined, source: 'native' | 'upload' = 'upload') {
     if (!file) return;
     stop();
     setSend(null);
-    setPhoto(await photoFromFile(file));
+    setPhoto(await photoFromFile(file, source));
     // Wrong type / too big / empty: say so straight away, not after "Use this photo".
     // (The demo processes it in the browser: only a picture it can decode matters there.)
     const problem = demo ? null : await precheck(file);
@@ -286,6 +295,21 @@ export function CameraPage({demo}: {demo?: CameraDemo} = {}) {
         onChange={(e) => {
           void onFile(e.target.files?.[0]);
           e.target.value = ''; // so choosing the same file again still fires
+        }}
+      />
+      {/* The phone's camera app: `capture` opens the camera instead of the gallery (front for a
+          selfie, back when someone else takes it). The file comes back untouched, full size. */}
+      <input
+        ref={nativeRef}
+        type="file"
+        accept="image/*"
+        capture={mode === 'helper' ? 'environment' : 'user'}
+        className="sr-only"
+        tabIndex={-1}
+        aria-hidden
+        onChange={(e) => {
+          void onFile(e.target.files?.[0], 'native');
+          e.target.value = '';
         }}
       />
       {/* Screen readers: the current instruction, announced once it has settled. */}
@@ -376,6 +400,10 @@ export function CameraPage({demo}: {demo?: CameraDemo} = {}) {
                     mode={mode}
                     onMode={chooseMode}
                     onStart={startCamera}
+                    phone={IS_PHONE}
+                    onNative={() => nativeRef.current?.click()}
+                    // Large screens have it in the side panel (always in view); smaller ones here.
+                    handoff={IS_PHONE ? undefined : <div className="lg:hidden"><PhoneHandoff selection={selection} target={demo ? 'camera' : 'start'} /></div>}
                     upload={uploadButton('text-ink/70 underline-offset-4 hover:underline')}
                     extra={demo?.tipsExtra}
                     note={
@@ -435,6 +463,8 @@ export function CameraPage({demo}: {demo?: CameraDemo} = {}) {
             onUse={() => void sendPhoto()}
             send={send}
             photo={photo}
+            quick={quick}
+            demo={Boolean(demo)}
             upload={uploadButton('text-ink/70 underline underline-offset-4')}
             reviewHeadingRef={reviewHeadingRef}
             />
@@ -465,6 +495,8 @@ export function CameraPage({demo}: {demo?: CameraDemo} = {}) {
             <Tips tips={studioMode ? [] : (docRules?.tips ?? [])} mode={mode} studio={studioMode} />
           </Panel>
           {phase !== 'checking' && uploadButton('border border-ink/15 bg-bone/70 text-ink hover:border-ink/30')}
+          {/* Laptop: the way to the phone's better camera, before and while the webcam runs. */}
+          {!IS_PHONE && (phase === 'intro' || phase === 'live') && <PhoneHandoff selection={selection} target={demo ? 'camera' : 'start'} />}
         </aside>
       </div>
     </Shell>
@@ -613,7 +645,7 @@ function PhotoView({photo, dim}: {photo: Photo; dim: boolean}) {
   return (
     <img
       src={photo.url}
-      alt={photo.source === 'camera' ? 'The photo you just took' : 'The photo you chose'}
+      alt={photo.source === 'upload' ? 'The photo you chose' : 'The photo you just took'}
       onError={() => setBroken(true)}
       className={`absolute inset-0 h-full w-full object-contain transition-opacity ${dim ? 'opacity-50' : ''}`}
     />
@@ -627,12 +659,13 @@ function previewTransform(mirrored: boolean, zoom: number): string | undefined {
   return `scale(${mirrored ? -zoom : zoom}, ${zoom})`;
 }
 
-/** The five things that make or break the photo, shown before the camera starts. */
+/** What makes or breaks the photo, shown before the camera opens. The distance tip depends on
+ *  who takes it (added in TipsCard). */
 const TIPS: {icon: string; title: string; body: string}[] = [
-  {icon: '▢', title: 'Plain, light wall', body: 'no pattern, no shadows, nothing behind the head.'},
   {icon: '☀', title: 'Face a window', body: 'daylight on the face, never a window or lamp behind.'},
-  {icon: '⌀', title: 'No glasses', body: 'take them off; most documents no longer allow them.'},
-  {icon: '◡', title: 'Neutral face', body: 'mouth closed, eyes open, look straight into the lens.'},
+  {icon: '↔', title: 'Camera at eye level', body: 'straight in front of the face, not from below.'},
+  {icon: '▢', title: 'Plain, light wall', body: 'no pattern, no shadows, nothing behind the head.'},
+  {icon: '◡', title: 'No glasses, neutral face', body: 'mouth closed, eyes open, look into the lens.'},
 ];
 
 function TipsCard(props: {
@@ -640,18 +673,26 @@ function TipsCard(props: {
   tips: string[];
   mode: CaptureMode;
   onMode: (m: CaptureMode) => void;
+  /** The live guide ("Guided camera"). */
   onStart: () => void;
+  /** Phone: "Take photo" opens the phone's own camera app (the default there). */
+  phone: boolean;
+  onNative: () => void;
   upload: ReactNode;
   note: string;
   extra?: ReactNode;
+  /** Laptop: "Continue on your phone" (QR code). */
+  handoff?: ReactNode;
 }) {
-  const {docName, tips, mode, onMode, onStart, upload, note, extra} = props;
-  const helperTip =
+  const {docName, tips, mode, onMode, onStart, phone, onNative, upload, note, extra, handoff} = props;
+  const distanceTip =
     mode === 'helper'
       ? {icon: '⇆', title: 'Someone else holds the phone', body: 'about 1.5 m away (two steps), at eye level.'}
-      : {icon: '⇆', title: 'Better: someone else holds the phone', body: "a selfie at arm's length makes the nose look bigger."};
+      : phone
+        ? {icon: '⇆', title: "Arm's length", body: 'hold the phone straight out in front of you; head and shoulders in view.'}
+        : {icon: '⇆', title: "Arm's length from the screen", body: 'head and shoulders in view.'};
   return (
-    // Phone held sideways: tips on the left, the choice and "Start camera" on the right.
+    // Phone held sideways: tips on the left, the choice and the buttons on the right.
     <div className="w-full max-w-[460px] rounded-[20px] bg-bone p-4 text-ink shadow-xl sm:p-6 short-landscape:grid short-landscape:max-w-[720px] short-landscape:grid-cols-2 short-landscape:gap-5 short-landscape:p-4">
       <div>
         <h1 className="display text-[clamp(28px,7vw,38px)] leading-[1.02]">
@@ -660,14 +701,14 @@ function TipsCard(props: {
         <p className="mt-1 text-[13.5px] text-ink/60 short:text-[12.5px] short-landscape:hidden">For your {docName}. Thirty seconds of setup saves a retake.</p>
 
         <ul className="mt-3 grid gap-2 short:mt-2 short:gap-1.5">
-          {[...TIPS, helperTip].map((t) => (
+          {[TIPS[0], TIPS[1], distanceTip, TIPS[2], TIPS[3]].map((t) => (
             <li key={t.icon} className="flex items-start gap-3">
               <span className="grid size-8 shrink-0 place-items-center rounded-full bg-paraiba/20 text-[15px] text-paraiba-deep short:size-6 short:text-[12px]" aria-hidden>
                 {t.icon}
               </span>
               <span className="min-w-0 self-center text-[13.5px] leading-[1.35]">
                 <span className="font-semibold">{t.title}</span>
-                {/* Short screens: the titles alone, so "Start camera" stays in view. */}
+                {/* Short screens: the titles alone, so the buttons stay in view. */}
                 <span className="text-ink/60 short:hidden"> — {t.body}</span>
               </span>
             </li>
@@ -695,12 +736,26 @@ function TipsCard(props: {
           </div>
         </fieldset>
 
-        <button type="button" onClick={onStart} className="mt-3.5 h-14 w-full short:mt-2.5 short:h-12 rounded-full bg-ink text-[16px] font-semibold text-bone transition-colors hover:bg-ink-3">
-          Start camera
-        </button>
+        {phone ? (
+          <>
+            {/* The phone's own camera: full resolution and the phone's own processing, so a
+                sharper, cleaner photo than a frame of the live video. Checked right after. */}
+            <button type="button" onClick={onNative} className="mt-3.5 h-14 w-full short:mt-2.5 short:h-12 rounded-full bg-ink text-[16px] font-semibold text-bone transition-colors hover:bg-ink-3">
+              Take photo
+            </button>
+            <button type="button" onClick={onStart} className="mt-2 h-12 w-full rounded-full border border-ink/15 bg-white/60 text-[15px] font-semibold text-ink hover:border-ink/35">
+              Guided camera <span className="font-normal text-ink/55">· live face guide</span>
+            </button>
+          </>
+        ) : (
+          <button type="button" onClick={onStart} className="mt-3.5 h-14 w-full short:mt-2.5 short:h-12 rounded-full bg-ink text-[16px] font-semibold text-bone transition-colors hover:bg-ink-3">
+            Start camera
+          </button>
+        )}
         <div className="mt-1 text-center">{upload}</div>
         <p className="text-center text-[11.5px] text-ink/45 short:hidden">{note}</p>
         {extra}
+        {handoff}
       </div>
     </div>
   );
@@ -756,23 +811,68 @@ function Controls(props: {
   onUse: () => void;
   send: Send | null;
   photo: Photo | null;
+  quick: QuickCheck | null;
+  demo: boolean;
   upload: ReactNode;
   reviewHeadingRef: React.RefObject<HTMLHeadingElement | null>;
 }) {
-  const {phase, live, canShoot, onShoot, onRetake, onUse, send, photo, upload, reviewHeadingRef} = props;
+  const {phase, live, canShoot, onShoot, onRetake, onUse, send, photo, quick, demo, upload, reviewHeadingRef} = props;
   if (phase === 'review' && photo) {
+    const checks = quick?.status === 'done' ? quick.checks : [];
+    const stops = blocking(checks);
+    const hints = checks.filter((c) => !c.passed && c.level === 'warn');
+    const retakeLabel = photo.source === 'upload' ? 'Choose another' : 'Retake';
+    const heading =
+      quick?.status === 'checking'
+        ? 'Checking your photo…'
+        : stops.length
+          ? 'Let’s take it again'
+          : quick?.status === 'done'
+            ? hints.length
+              ? 'Looks usable — a tip for a better one'
+              : 'Looks good'
+            : 'Is your whole face clear and sharp?';
     return (
       <div className="mt-3 flex flex-col items-center gap-2 short-landscape:mt-2">
-        <h2 ref={reviewHeadingRef} tabIndex={-1} className="text-[15px] font-semibold outline-none">
-          {photo.width == null ? 'Use this photo?' : 'Is your whole face clear and sharp?'}
+        <h2 ref={reviewHeadingRef} tabIndex={-1} className="text-[15px] font-semibold outline-none" aria-live="polite">
+          {heading}
         </h2>
+        {(stops.length > 0 || hints.length > 0) && (
+          // The reasons, in plain words: what was wrong and what to do next time.
+          <ul
+            className={`w-full max-w-[460px] space-y-1 rounded-[14px] border px-4 py-2.5 text-[14px] leading-[1.45] ${
+              stops.length ? 'border-red-200 bg-red-50 text-red-950' : 'border-amber-300/70 bg-amber-50 text-amber-950'
+            }`}
+          >
+            {[...stops, ...hints].map((c) => (
+              <li key={c.id} className="flex gap-2">
+                <span aria-hidden>{c.level === 'warn' ? '!' : '✗'}</span>
+                {c.message_for_user}
+              </li>
+            ))}
+          </ul>
+        )}
         <div className="flex w-full max-w-[460px] gap-2 short-landscape:flex-col">
-          <button type="button" onClick={onRetake} className="min-h-13 flex-1 rounded-full border border-ink/15 bg-bone/80 text-[15px] font-semibold hover:border-ink/30">
-            {photo.source === 'upload' ? 'Choose another' : 'Retake'}
+          <button
+            type="button"
+            onClick={onRetake}
+            className={`min-h-13 flex-1 rounded-full text-[15px] font-semibold ${stops.length ? 'bg-paraiba text-ink hover:bg-pool' : 'border border-ink/15 bg-bone/80 hover:border-ink/30'}`}
+          >
+            {retakeLabel}
           </button>
-          <button type="button" onClick={onUse} className="min-h-13 flex-1 rounded-full bg-paraiba text-[15px] font-semibold text-ink hover:bg-pool">
-            Use this photo
-          </button>
+          {/* A blocking problem: retake is the main action. The full site still lets the
+              customer send it (the server's check is the one that counts); the demo can't
+              make a photo from it anyway. */}
+          {!(stops.length && demo) && (
+            <button
+              type="button"
+              onClick={onUse}
+              disabled={quick?.status === 'checking'}
+              className={`min-h-13 flex-1 rounded-full text-[15px] font-semibold disabled:opacity-50 ${stops.length ? 'border border-ink/15 bg-bone/80 text-ink/70 hover:border-ink/30' : 'bg-paraiba text-ink hover:bg-pool'}`}
+            >
+              {stops.length ? 'Send it anyway' : 'Use this photo'}
+            </button>
+          )}
         </div>
       </div>
     );

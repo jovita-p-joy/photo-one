@@ -5,7 +5,9 @@ export type Photo = {
   blob: Blob;
   /** Object URL for showing it on the page (revoke when the photo is dropped). */
   url: string;
-  source: 'camera' | 'upload';
+  /** camera: the live guide's frame · native: the phone's own camera app (full-resolution
+   *  still) · upload: a file chosen from the device. */
+  source: 'camera' | 'native' | 'upload';
   name: string;
   /** Pixel size, when the browser could decode it (HEIC on Chrome/Windows: unknown). */
   width: number | null;
@@ -35,8 +37,9 @@ export function isHeic(file: File): boolean {
   return /image\/hei[cf]/i.test(file.type) || /\.hei[cf]$/i.test(file.name);
 }
 
-/** Wrap an uploaded file. Its size is read by decoding it; null if this browser can't (HEIC). */
-export async function photoFromFile(file: File): Promise<Photo> {
+/** Wrap a chosen or native-camera file, untouched (no resize, no re-compression). Its size is
+ *  read by decoding it; null if this browser can't show it (HEIC outside Safari). */
+export async function photoFromFile(file: File, source: 'native' | 'upload' = 'upload'): Promise<Photo> {
   const url = URL.createObjectURL(file);
   const size = await new Promise<{w: number; h: number} | null>((ok) => {
     const img = new Image();
@@ -44,5 +47,5 @@ export async function photoFromFile(file: File): Promise<Photo> {
     img.onerror = () => ok(null);
     img.src = url;
   });
-  return {blob: file, url, source: 'upload', name: file.name, width: size?.w ?? null, height: size?.h ?? null};
+  return {blob: file, url, source, name: file.name || 'photo.jpg', width: size?.w ?? null, height: size?.h ?? null};
 }

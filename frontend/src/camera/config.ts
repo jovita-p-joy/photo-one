@@ -189,6 +189,17 @@ export const LIVE = {
   /** Screen readers hear an instruction only once it has been shown this long. */
   announceDelayMs: 900,
 
+  // ---- A still photo (phone camera app or upload), checked right after it is taken --------
+  still: {
+    /** Head (hair to chin, estimated) under this % of the photo's LONG side: taken from far
+     *  away (a hint: the photo is still used, but it will be less sharp). Arm's length is
+     *  about 40 %; a laptop webcam at a normal distance about 20-25 %. */
+    farBelowLongSidePct: 15,
+    /** The estimated top of the head may be this share of the head height above the photo's
+     *  top edge before the head counts as cut off (the estimate is not exact). */
+    cutOffTolerance: 0.1,
+  },
+
   // ---- Capture ----------------------------------------------------------------------------
   /** JPEG quality of the captured full-resolution frame. */
   captureJpegQuality: 0.95,

@@ -17,7 +17,7 @@ test('preview viewer: zoom, switch, guides — laptop and phone', async ({page, 
   await page.setViewportSize({width: 1366, height: 768});
   await startOrder(page, /^AE UAE/, /UAE Visa/);
   await page.getByRole('button', {name: 'Start camera'}).click();
-  const review = page.getByRole('heading', {name: 'Is your whole face clear and sharp?'});
+  const review = page.getByRole('heading', {name: /^(Looks good|Looks usable|Is your whole face clear)/});
   try {
     await review.waitFor({timeout: 10_000});
   } catch {

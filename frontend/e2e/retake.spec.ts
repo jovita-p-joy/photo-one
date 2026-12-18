@@ -9,7 +9,7 @@ import {startOrder, waitForCheckPage} from './helpers';
 test('failing photo ends on the retake screen', async ({page}) => {
   await startOrder(page, /^US USA/, /^US passport/);
 
-  await page.locator('input[type=file]').setInputFiles(process.env.E2E_PHOTO!);
+  await page.locator('input[type=file]:not([capture])').setInputFiles(process.env.E2E_PHOTO!);
   await page.getByRole('button', {name: 'Use this photo'}).click();
 
   await waitForCheckPage(page);

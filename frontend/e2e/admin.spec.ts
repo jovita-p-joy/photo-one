@@ -14,7 +14,7 @@ test('admin approves a WARN order from the review queue', async ({browser, reque
   // ---- the customer: photo, payment, order page "Being reviewed"
   const customer = await (await browser.newContext()).newPage();
   await startOrder(customer, /^IN India/, null);
-  await customer.locator('input[type=file]').setInputFiles(process.env.E2E_PHOTO!);
+  await customer.locator('input[type=file]:not([capture])').setInputFiles(process.env.E2E_PHOTO!);
   await customer.getByRole('button', {name: 'Use this photo'}).click();
   await waitForCheckPage(customer);
   await expect(customer.getByText('Accepted, with notes')).toBeVisible();
