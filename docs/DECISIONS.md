@@ -1229,3 +1229,65 @@ process_studio, engine/portrait.py, and nothing else changes).
     render 0.5 s).
   - **Emulated phone** (iPhone 13 screen, CPU slowed 4×, live camera): 6.2 s.
   - **Not yet tested** on a real iPhone or Android phone.
+
+## Photo quality: phone camera app, full resolution, MODNet cut-out (2026-12-18)
+- **Phones use the phone's own camera app by default.** "Take photo" is
+  `<input type=file accept=image/* capture>`: front camera for a selfie, back camera for
+  "Someone else".
+  - The still comes back at full resolution with the phone's own processing (HDR, noise
+    reduction, sharpening), which beats a frame of a `getUserMedia` video.
+  - Before it: a tips card (face a window, camera at eye level, arm's length or 1.5 m, plain
+    wall, no glasses).
+  - The live guide stays as "Guided camera", and stays the default on laptops.
+  - "Phone" is a touch-only screen, `(pointer: coarse) and (hover: none)`, not the
+    user-agent string (`src/lib/device.ts`).
+- **Every new photo is checked on the device straight away** (`camera/useQuickCheck.ts`):
+  - Same face model and thresholds as the live guide, plus a framing check: head cut off =
+    blocking; head under 15 % of the long side = "taken from far away" hint.
+  - Each reason is shown in plain words, and Retake becomes the main button.
+  - The full site still allows "Send it anyway", because the server's check is the one that
+    counts.
+- **Laptops get a QR code**: "Continue on your phone — better camera".
+  - Made in the page (`qrcode-generator`, MIT), so there's no QR service and the CSP is kept.
+  - Demo: the code opens the same camera page and document.
+  - Full site: it opens the start page with the same document, and the phone starts its own
+    order. A guest's order belongs to the session cookie in the laptop's browser, and guests
+    have no password, so the order itself can't follow. That would need a short-lived
+    hand-off token: not built, a security decision for later.
+- **Full resolution, no recompression before processing**:
+  - Photos are decoded once, full size, as an `ImageBitmap`. There's no canvas at full size,
+    because 24 MP is over iOS Safari's 16.7 MP canvas limit.
+  - Only face detection gets a 2048 px copy (landmarks are scaled back).
+  - The crop is resampled once, straight to the output size.
+  - Digital JPEG quality is 0.92 → 0.95.
+  - HEIC is opened by the browser where it can (Safari), otherwise by `heic-to` (libheif,
+    LGPL-3.0, its CSP-safe build). It's a lazy 0.8 MB (gzip) chunk, loaded only for a HEIC
+    file. Worth noting at handover: LGPL is fine for a website, but it is LGPL.
+- **Live guide oval on phones** is sized for arm's length: head about 40 % of the camera
+  frame's long side (`LIVE.ovalPhone`). The long side is used so portrait and landscape need
+  the same distance. Laptop sizes are unchanged.
+- **Demo cut-out: MODNet, gated by MediaPipe** (`src/try/models.ts`, `matte.ts`):
+  - **Model:** MODNet portrait matting (Apache-2.0), the fp32 ONNX export pinned to one
+    Hugging Face revision, run by `onnxruntime-web` on WebGPU.
+  - **Variants compared:** fp32 is 26 MB. The quantized one (6.6 MB) left holes in the face
+    (mean edge error 0.34) and was slower on CPU. fp16 was 7× slower on the CPU path.
+  - **The gate:** on a webcam photo, MODNet alone kept the sofa touching the shoulders. So
+    MediaPipe's 0.25 MB selfie mask gates it: its confidence is ramped 0.3→0.7, widened by 1 %
+    and softened by 0.5 % of the mask height, and alpha = min(MODNet, gate). A 2–3 % widening
+    left a blurred patch; 1 % removed the sofa and kept the braid.
+  - **Guided filter:** now at the full output resolution. The box blur's column pass was
+    rewritten to walk the rows (the guided filter went from 779 to 314 ms at 1350×1800).
+  - **No WebGPU:** MODNet on one WASM thread took 8.4 s on a laptop, so it isn't downloaded
+    at all, and the earlier MediaPipe cut-out is used. Multi-threaded WASM would need
+    cross-origin isolation (COOP/COEP headers): not done, because it could affect Google Fonts
+    and the frame sequence. It's the next step if phones without WebGPU (iPhones before iOS 26)
+    should get MODNet.
+- **Measured** (`npm run preview:demo`, real Chrome on a laptop, one 1920×1080 webcam photo,
+  two runs each, same conditions):
+  - **Before** (MediaPipe multiclass): segment 0.75–0.88 s, render 1.6–1.8 s, about 3.2 s
+    from "Use this photo" to the result. A grey sofa "ghost" by the jaw and the neck, and the
+    braid cut off.
+  - **After** (MODNet, WebGPU, test run 0.4–0.6 s): segment 1.1–1.2 s, render 2.0 s, about
+    3.5 s. Decode and face detection mostly happen in the quick check, which ran earlier. A
+    clean jaw line, the braid kept.
+  - **Not yet tested** with a real iPhone or Android photo, or on a real phone.
