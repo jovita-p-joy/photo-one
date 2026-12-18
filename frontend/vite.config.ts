@@ -60,6 +60,9 @@ export default defineConfig(({mode}) => {
     plugins: [prettyRoutes(), react(), tailwindcss(), phone && basicSsl()],
     server: {proxy, allowedHosts},
     preview: {proxy, allowedHosts},
+    // onnxruntime-web finds its .wasm next to its own file (new URL(..., import.meta.url)); the
+    // dev server's dependency pre-bundling would move the JS and break that path.
+    optimizeDeps: {exclude: ['onnxruntime-web']},
     build: {
       // Frame sequence and media live in public/ and are served as-is.
       target: 'es2020',

@@ -59,7 +59,7 @@ export function DemoFlow() {
     try {
       const s = await seg.promise;
       const result = await processPhoto(photo.blob, tracker.value, s, rules);
-      console.info('[try] timings (ms)', result.timings, 'model', s.kind);
+      console.info('[try] timings (ms)', result.timings, 'model', s.kind, s.backend);
       setStep({name: 'result', photo, result});
     } catch (e) {
       const message = e instanceof PhotoError ? e.message : 'Something went wrong while making your photo. Please try again.';

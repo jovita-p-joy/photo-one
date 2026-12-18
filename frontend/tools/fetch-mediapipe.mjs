@@ -6,7 +6,10 @@
 //   public/models/selfie_segmenter.tflite <- downloaded once (250 KB): the live "Studio
 //                                          preview" background (camera page only, not the server)
 //   public/models/selfie_multiclass_256x256.tflite <- downloaded once (16 MB): the browser demo's
-//                                          (/try) person cut-out, with a hair class
+//                                          fallback cut-out (when MODNet can't run)
+//   public/models/modnet.onnx <- downloaded once (26 MB): the browser demo's cut-out (MODNet,
+//                                          Apache-2.0), pinned to one Hugging Face revision
+// (onnxruntime-web's own WASM, which runs MODNet, is bundled by Vite as a hashed asset.)
 // Both folders are gitignored: they are build inputs, not source.
 import {copyFileSync, existsSync, mkdirSync, statSync, writeFileSync} from 'node:fs';
 import {dirname, join, resolve} from 'node:path';
@@ -67,3 +70,19 @@ if (!existsSync(multiDst)) {
   if (!res.ok) throw new Error(`multiclass model download failed: HTTP ${res.status}`);
   writeFileSync(multiDst, Buffer.from(await res.arrayBuffer()));
 }
+
+// MODNet portrait matting (ZHKKKe/MODNet, Apache-2.0), ONNX export by Xenova. fp32: in our
+// test the 8-bit "quantized" file left holes in the face (edge error 0.34) and was slower on
+// CPU; fp16 was 7x slower on the WASM/CPU path. Pinned revision: the file can't change under us.
+const MODNET_URL = 'https://huggingface.co/Xenova/modnet/resolve/fa2fa546052fba4c08921230a26cc69a333fca12/onnx/model.onnx';
+const MODNET_BYTES = 25888640;
+const modnetDst = join(root, 'public/models/modnet.onnx');
+if (!existsSync(modnetDst) || statSync(modnetDst).size !== MODNET_BYTES) {
+  console.log('[models] downloading MODNet modnet.onnx (26 MB)...');
+  const res = await fetch(MODNET_URL);
+  if (!res.ok) throw new Error(`MODNet download failed: HTTP ${res.status}`);
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length !== MODNET_BYTES) throw new Error(`MODNet download incomplete: ${buf.length} bytes`);
+  writeFileSync(modnetDst, buf);
+}
+

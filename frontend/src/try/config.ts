@@ -56,12 +56,23 @@ export const TRY = {
 
   /** Cut-out (src/try/matte.ts). */
   matte: {
+    /** MODNet input: the region is drawn with about this short side (MODNet's reference size;
+     *  both sides are then rounded to multiples of 32). */
+    modnetShortSide: 512,
+    /** MODNet gate (matte.ts gateMatte): the selfie model's person confidence ramped lo -> hi,
+     *  widened and softened by these shares of the mask height. 1 % / 0.5 % removed a sofa
+     *  touching the shoulders without cutting into the hair; 2-3 % left a blurred patch. */
+    gateLo: 0.3,
+    gateHi: 0.7,
+    gateDilateShare: 0.01,
+    gateSoftenShare: 0.005,
     /** The region given to the segmenter is the framed box plus this share on each side. */
     regionPadShare: 0.08,
-    /** The segmenter's input is drawn at most this big (the models work at 256 px anyway). */
+    /** MediaPipe fallback: its input is drawn at most this big (the models work at 256 px). */
     segInputPx: 512,
-    /** Guided filter (edge-aware upsampling of the mask): radius as a share of the photo
-     *  height, and the regularisation (smaller = follows the photo's edges more closely). */
+    /** Guided filter (edge refinement of the mask, computed at the full output resolution):
+     *  radius as a share of the photo height, and the regularisation (smaller = follows the
+     *  photo's edges more closely). */
     guidedRadiusShare: 0.006,
     guidedEps: 0.0008,
     /** Slight contrast curve on alpha: below lo = background, above hi = person. */
@@ -93,6 +104,10 @@ export const TRY = {
 
   /** Segmentation model loading (src/try/models.ts). */
   models: {
+    modnet: 'models/modnet.onnx',
+    /** MODNet test run (a 512 x 683 picture) slower than this = use MediaPipe instead. One
+     *  photo is cut out per visit, so a few seconds on a phone are acceptable. */
+    slowModnetMs: 3000,
     multiclass: 'models/selfie_multiclass_256x256.tflite',
     light: 'models/selfie_segmenter.tflite',
     cacheName: 'photoone-models-v1',

@@ -1,11 +1,12 @@
 /**
  * Image maths for the demo's cut-out, on plain Float32Arrays (no DOM, so it is unit-tested).
  *
- * Why these steps: the segmenter's mask is 256 x 256, far coarser than the photo, so on its
- * own it gives a blurry outline and a grey rim of old wall around hair and shoulders.
- * - Guided filter (He et al., "Guided Image Filtering"): the coarse mask is refined against
- *   the photo itself, so the edge follows the real outline and hair. The "fast" variant
- *   computes the filter's coefficients at half size and applies them at full size.
+ * Why these steps: the model's mask (MODNet 512 px, MediaPipe 256 px) is coarser than the
+ * photo, so on its own it gives a soft outline and a grey rim of old wall around hair and
+ * shoulders.
+ * - MODNet gate (gateMatte): MODNet's matte limited to where MediaPipe sees a person.
+ * - Guided filter (He et al., "Guided Image Filtering"): the mask is refined against the
+ *   photo itself, at the full output resolution, so the edge follows the real outline and hair.
  * - Foreground colour (decontamination): at the edge a pixel is part person, part wall. Its
  *   colour is replaced by the nearby person colour, a blur of the photo weighted by alpha^4
  *   (solid person pixels count, wall-tinted ones barely), so no wall colour reaches the white.
@@ -28,16 +29,29 @@ export function boxBlur(src: Float32Array, w: number, h: number, r: number): Flo
       if (sub >= 0) (sum -= src[row + sub]), n--;
     }
   }
-  for (let x = 0; x < w; x++) {
-    let sum = 0;
-    let n = 0;
-    for (let y = 0; y <= Math.min(r, h - 1); y++, n++) sum += tmp[y * w + x];
-    for (let y = 0; y < h; y++) {
-      out[y * w + x] = sum / n;
-      const add = y + r + 1;
-      const sub = y - r;
-      if (add < h) (sum += tmp[add * w + x]), n++;
-      if (sub >= 0) (sum -= tmp[sub * w + x]), n--;
+  // Columns: one running sum per column, updated a whole row at a time (reads memory in
+  // order; walking down each column separately was 3-4x slower at full output size).
+  const sums = new Float64Array(w);
+  let n = 0;
+  for (let y = 0; y <= Math.min(r, h - 1); y++, n++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) sums[x] += tmp[row + x];
+  }
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    const inv = 1 / n;
+    for (let x = 0; x < w; x++) out[row + x] = sums[x] * inv;
+    const add = y + r + 1;
+    const sub = y - r;
+    if (add < h) {
+      const ra = add * w;
+      for (let x = 0; x < w; x++) sums[x] += tmp[ra + x];
+      n++;
+    }
+    if (sub >= 0) {
+      const rs = sub * w;
+      for (let x = 0; x < w; x++) sums[x] -= tmp[rs + x];
+      n--;
     }
   }
   return out;
@@ -157,5 +171,48 @@ export function foregroundColour(channel: Float32Array, alpha: Float32Array, w: 
   const sc = boxBlur(cw, w, h, r);
   const out = new Float32Array(n);
   for (let i = 0; i < n; i++) out[i] = sw[i] > 1e-4 ? sc[i] / sw[i] : channel[i];
+  return out;
+}
+
+/** Largest value in a (2r+1) x (2r+1) window, clamped at the edges (dilation of a grey mask).
+ *  Separable: rows, then columns. O(n * r): fine at the 512 px mask size. */
+export function maxFilter(src: Float32Array, w: number, h: number, r: number): Float32Array {
+  if (r <= 0) return src.slice();
+  const tmp = new Float32Array(w * h);
+  const out = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      let m = 0;
+      for (let k = Math.max(0, x - r), e = Math.min(w - 1, x + r); k <= e; k++) if (src[row + k] > m) m = src[row + k];
+      tmp[row + x] = m;
+    }
+  }
+  for (let x = 0; x < w; x++) {
+    for (let y = 0; y < h; y++) {
+      let m = 0;
+      for (let k = Math.max(0, y - r), e = Math.min(h - 1, y + r); k <= e; k++) if (tmp[k * w + x] > m) m = tmp[k * w + x];
+      out[y * w + x] = m;
+    }
+  }
+  return out;
+}
+
+/**
+ * MODNet's matte, limited to where the person segmenter sees a person.
+ * MODNet gives the fine edge (hair) but can keep an object touching the person; the selfie
+ * model knows what a person is but its edge is coarse. So: gate = the person confidence
+ * ramped (lo -> hi), widened by `dilateR` px (so it never cuts into MODNet's hair edge) and
+ * softened by `softenR` px (two box blurs, close to a Gaussian); alpha = min(matte, gate).
+ * Tuned on a webcam photo with a sofa behind the shoulders (docs/DECISIONS.md).
+ */
+export function gateMatte(matte: Float32Array, person: Float32Array, w: number, h: number, lo: number, hi: number, dilateR: number, softenR: number): Float32Array {
+  const n = w * h;
+  const ramp = new Float32Array(n);
+  for (let i = 0; i < n; i++) ramp[i] = Math.min(Math.max((person[i] - lo) / (hi - lo), 0), 1);
+  let gate = maxFilter(ramp, w, h, dilateR);
+  if (softenR > 0) gate = boxBlur(boxBlur(gate, w, h, softenR), w, h, softenR);
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) out[i] = Math.min(Math.min(Math.max(matte[i], 0), 1), gate[i]);
   return out;
 }

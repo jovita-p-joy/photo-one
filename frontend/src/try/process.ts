@@ -9,7 +9,8 @@
  *    no single face = stop here;
  * 3. a first framing from a rough hair top (landmarks), to know which part of the photo to
  *    segment: the segmenter then sees the person large, not a whole wide frame in 256 px;
- * 4. segment that part; the real top of the hair (or head covering) from the mask; final framing;
+ * 4. segment that part (MODNet gated by MediaPipe, or MediaPipe alone: models.ts); the real top
+ *    of the hair (or head covering) from the mask; final framing;
  * 5. at output size: guided-filter alpha, edge colour clean-up, finish, composite on white,
  *    light sharpening (matte.ts, finish.ts);
  * 6. JPEG files.
@@ -22,8 +23,8 @@ import {blocking, stillChecks} from './checks';
 import {TRY} from './config';
 import {exposure, gainTables, luma, whiteBalance} from './finish';
 import {frame, type Framing} from './framing';
-import {foregroundColour, guidedCoefficients, half, sampleAt, smoothstep, upsample} from './matte';
-import type {Segmenter} from './models';
+import {foregroundColour, guidedCoefficients, half, sampleAt, smoothstep} from './matte';
+import type {Mask, Segmenter} from './models';
 import {drawSheet} from './sheet';
 
 // Landmark numbers (same as faceTracker.ts / backend engine/face.py).
@@ -94,7 +95,7 @@ export async function processPhoto(blob: Blob, tracker: FaceTracker, seg: Segmen
   const region = clipRect({x: f0.x - pad, y: top, w: f0.w + 2 * pad, h: bottom - top}, W, H);
 
   // 4. Segment the region; person confidence at the segmenter's input size.
-  const mask = segment(seg, src, region);
+  const mask = await segment(seg, src, region);
   lap('segment');
   const topY = hairTop(mask, region, eyeX, faceW, foreheadY, faceH) ?? roughTop;
   const framing = frame({imgW: W, imgH: H, eyeX, topY, chinY});
@@ -121,7 +122,6 @@ async function decode(blob: Blob): Promise<ImageBitmap> {
 }
 
 type Rect = {x: number; y: number; w: number; h: number};
-type Mask = {conf: Float32Array; w: number; h: number};
 
 function clipRect(r: Rect, W: number, H: number): Rect {
   const x0 = Math.max(0, Math.floor(r.x));
@@ -131,27 +131,21 @@ function clipRect(r: Rect, W: number, H: number): Rect {
   return {x: x0, y: y0, w: x1 - x0, h: y1 - y0};
 }
 
-/** Person confidence (0-1) over `region`, at the segmenter input size. Multiclass model:
- *  1 - background (so hair, skin, clothes and accessories such as a head covering all count
- *  as person); light model: its one person mask. */
-function segment(seg: Segmenter, src: ImageBitmap, region: Rect): Mask {
-  const s = Math.min(1, TRY.matte.segInputPx / Math.max(region.w, region.h));
+/** Person alpha (0-1) over `region`, at the segmenter's mask size. The region is drawn
+ *  straight from the full-resolution photo to the model's input size (one resample). */
+async function segment(seg: Segmenter, src: ImageBitmap, region: Rect): Promise<Mask> {
+  // MODNet: short side ~512 (its reference size); MediaPipe: long side <= segInputPx.
+  const s =
+    seg.kind === 'modnet'
+      ? TRY.matte.modnetShortSide / Math.min(region.w, region.h)
+      : Math.min(1, TRY.matte.segInputPx / Math.max(region.w, region.h));
   const c = document.createElement('canvas');
   c.width = Math.max(1, Math.round(region.w * s));
   c.height = Math.max(1, Math.round(region.h * s));
-  c.getContext('2d')!.drawImage(src, region.x, region.y, region.w, region.h, 0, 0, c.width, c.height);
-  const r = seg.segmenter.segment(c);
-  try {
-    const masks = r.confidenceMasks ?? [];
-    if (!masks.length) throw new Error('no mask');
-    const m = seg.kind === 'multiclass' ? masks[0] : masks[masks.length - 1];
-    const data = m.getAsFloat32Array(); // a view into MediaPipe's memory: copied below
-    const conf = new Float32Array(data.length);
-    for (let i = 0; i < data.length; i++) conf[i] = seg.kind === 'multiclass' ? 1 - data[i] : data[i];
-    return {conf, w: m.width, h: m.height};
-  } finally {
-    r.close();
-  }
+  const g = c.getContext('2d')!;
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(src, region.x, region.y, region.w, region.h, 0, 0, c.width, c.height);
+  return seg.mask(c);
 }
 
 /** Top of the hair (or head covering), photo pixels: the first mask row, above the forehead,
@@ -211,15 +205,12 @@ function render(src: ImageBitmap, mask: Mask, region: Rect, f: Framing, landmark
     coarse[i] = (mpx[j + 3] / 255) * inside[i];
   }
 
-  // Fast guided filter: coefficients at half size, applied at full size.
-  const gh = half(grey, OW, OH);
-  const ph = half(coarse, OW, OH);
-  const r = Math.max(2, Math.round((TRY.matte.guidedRadiusShare * OH) / 2));
-  const {A, B} = guidedCoefficients(gh.data, ph.data, gh.w, gh.h, r, TRY.matte.guidedEps);
-  const Af = upsample(A, gh.w, gh.h, OW, OH);
-  const Bf = upsample(B, gh.w, gh.h, OW, OH);
+  // Guided filter at the full output resolution (no half-size shortcut): the upscaled mask
+  // is snapped to the photo's own edges, pixel by pixel.
+  const r = Math.max(2, Math.round(TRY.matte.guidedRadiusShare * OH));
+  const {A, B} = guidedCoefficients(grey, coarse, OW, OH, r, TRY.matte.guidedEps);
   const alpha = new Float32Array(n);
-  for (let i = 0; i < n; i++) alpha[i] = smoothstep(TRY.matte.alphaLo, TRY.matte.alphaHi, Af[i] * grey[i] + Bf[i]) * inside[i];
+  for (let i = 0; i < n; i++) alpha[i] = smoothstep(TRY.matte.alphaLo, TRY.matte.alphaHi, A[i] * grey[i] + B[i]) * inside[i];
 
   // Nearby person colour (half size) for edge pixels.
   const ah = half(alpha, OW, OH);
