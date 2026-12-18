@@ -43,6 +43,18 @@ export const LIVE = {
     /** "Move back" only when the head is over this (studio: or the hair / chin is cut off). */
     backAbovePct: 65,
   },
+  /** Phones (selfie and studio): the oval is sized for the phone held at ARM'S LENGTH, as a %
+   *  of the camera frame's LONG side (portrait or landscape: the same distance gives the same
+   *  value). The laptop sizes above would make a phone user step far back. Front cameras are
+   *  about 26 mm equivalent: at 50-60 cm the head (hair to chin) is about 40 % of the long side. */
+  ovalPhone: {
+    headLongSidePct: 40,
+    /** "Move a little closer" under this, "move back" over this (same scale). */
+    closerBelowPct: 27,
+    backAbovePct: 56,
+    /** The oval never takes more than this share of the dashed frame's height. */
+    maxCropShare: 0.85,
+  },
 
   // ---- Demo studio mode (the API's document has `studio` set) ------------------------------
   // The server frames a studio portrait (3:4, head and chest). The guide frame (3:4) is as tall

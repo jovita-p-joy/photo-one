@@ -42,7 +42,7 @@ export function useLiveGuide(opts: {
 }): {ui: LiveUi; guide: Guide | null} {
   const {active, tracker, rules, videoRef, frame, view, onAutoCapture} = opts;
   const [ui, setUi] = useState<LiveUi>(() => idle(view));
-  const guide = rules && frame ? guideFor(frame.w, frame.h, rules, view.mode) : null;
+  const guide = rules && frame ? guideFor(frame.w, frame.h, rules, view.mode, view.phone) : null;
 
   // Latest callback without restarting the loop when the parent re-renders.
   const captureRef = useRef(onAutoCapture);

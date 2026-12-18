@@ -17,7 +17,7 @@ export type Pt = {x: number; y: number};
 export type CaptureMode = 'selfie' | 'helper';
 
 /** How the preview is shown: who reads it and whether it is mirrored (front camera). */
-export type View = {mode: CaptureMode; mirrored: boolean};
+export type View = {mode: CaptureMode; mirrored: boolean; phone?: boolean};
 
 /** Where the guide oval and the final photo's crop sit in the camera frame. */
 export type Guide = {
@@ -43,7 +43,8 @@ function ovalSizeRange(): [number, number] {
   return [closerBelowPct / heightPct, backAbovePct / heightPct];
 }
 
-export function guideFor(frameW: number, frameH: number, rules: GuideRules, mode: CaptureMode = 'selfie'): Guide {
+/** `phone`: size the oval for a phone at arm's length (LIVE.ovalPhone) instead of a laptop. */
+export function guideFor(frameW: number, frameH: number, rules: GuideRules, mode: CaptureMode = 'selfie', phone = false): Guide {
   // Demo studio mode: the server frames a studio portrait (smaller head, shoulders visible), so
   // the guide is sized for that instead of the document's head size.
   const studio = rules.studio;
@@ -86,7 +87,15 @@ export function guideFor(frameW: number, frameH: number, rules: GuideRules, mode
   // the middle. Helper (document): the head the server crops to, placed the way it crops
   // (free space split 42 % above the head / 58 % below the chin).
   const fixedOval = studio || mode !== 'helper';
-  const headH = fixedOval ? (cropH * LIVE.oval.heightPct) / 100 : (cropH * headPct) / 100;
+  let headH = fixedOval ? (cropH * LIVE.oval.heightPct) / 100 : (cropH * headPct) / 100;
+  if (fixedOval && phone) {
+    // Phone: the oval (and the accepted sizes) come from the frame's long side, so the person
+    // stays at arm's length; capped so the oval still fits inside the dashed frame.
+    const P = LIVE.ovalPhone;
+    const long = Math.max(frameW, frameH);
+    headH = Math.min((long * P.headLongSidePct) / 100, P.maxCropShare * cropH);
+    sizeRange = [(long * P.closerBelowPct) / 100 / headH, Math.max(1, (long * P.backAbovePct) / 100 / headH)];
+  }
   const cy = fixedOval ? crop.y + (cropH * LIVE.oval.centrePct) / 100 : crop.y + (cropH - headH) * LIVE.headTopMarginShare + headH / 2;
   const oval = {cx: frameW / 2, cy, rx: (headH * LIVE.ovalWidthRatio) / 2, ry: headH / 2};
 

@@ -61,3 +61,43 @@ for (const [name, rules] of [['document', passport], ['studio', studio]] as cons
     assert.doesNotMatch(big.message_for_user, /closer/i);
   });
 }
+
+// Phones: the oval is sized for arm's length, as a % of the frame's LONG side (LIVE.ovalPhone).
+for (const [name, rules] of [['document', passport], ['studio', studio]] as const) {
+  for (const [fw, fh] of [[1080, 1920], [1920, 1080]]) {
+    const long = Math.max(fw, fh);
+    const phoneCheck = (pctOfLong: number) => {
+      const g = guideFor(fw, fh, rules, 'selfie', true);
+      const h = (pctOfLong / 100) * long;
+      const chinY = g.oval.cy + h / 2;
+      const eyeY = chinY - h / LIVE.headFromEyeChin;
+      const s: FaceSample = {faces: 1, rightEye: {x: g.oval.cx - 0.17 * h, y: eyeY}, leftEye: {x: g.oval.cx + 0.17 * h, y: eyeY},
+        chin: {x: g.oval.cx, y: chinY}, yaw: 0, pitch: 0, blink: 0, light: null};
+      return {g, size: runChecks(s, [s, s, s, s, s], g, rules).find((c) => c.id === 'face_size')!};
+    };
+
+    test(`phone ${name} ${fw}x${fh}: oval fits the dashed frame, about 40 % of the long side when there is room`, () => {
+      const {g} = phoneCheck(40);
+      assert.ok(2 * g.oval.ry <= LIVE.ovalPhone.maxCropShare * g.crop.h + 1e-6);
+      if (fh > fw) assert.ok(Math.abs((2 * g.oval.ry) / long - 0.4) < 0.02, `oval ${(2 * g.oval.ry / long).toFixed(3)}`);
+    });
+
+    test(`phone ${name} ${fw}x${fh}: arm's length passes; far away = "closer"`, () => {
+      const P = LIVE.ovalPhone;
+      // Only the sizes the oval can show (a landscape frame caps it): from "closer" to the cap.
+      const {g} = phoneCheck(40);
+      const top = Math.min(P.backAbovePct - 1, (100 * 2 * g.oval.ry) / long);
+      for (const pct of [P.closerBelowPct + 1, (P.closerBelowPct + top) / 2, top]) assert.equal(phoneCheck(pct).size.passed, true, `${pct} %`);
+      const far = phoneCheck(P.closerBelowPct - 2).size;
+      assert.equal(far.passed, false);
+      assert.match(far.message_for_user, /closer/i);
+    });
+  }
+}
+
+test('laptop guide unchanged by the phone sizes', () => {
+  const a = guideFor(W, H, passport, 'selfie');
+  const b = guideFor(W, H, passport, 'selfie', false);
+  assert.deepEqual(a, b);
+  assert.ok(Math.abs(2 * a.oval.ry / a.crop.h - LIVE.oval.heightPct / 100) < 1e-9);
+});

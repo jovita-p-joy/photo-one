@@ -15,6 +15,7 @@ import type {CaptureMode, View} from './liveChecks';
 import {loadRules, type GuideRules} from './rules';
 import {StudioBackdrop} from './studioBackdrop';
 import {CAMERA_ERROR_TEXT, useCamera} from './useCamera';
+import {IS_PHONE} from '../lib/device';
 import {useLiveGuide} from './useLiveGuide';
 
 /** intro: the tips screen with the mode choice, before the "Start camera" tap · live: camera on · review: photo taken or uploaded ·
@@ -104,7 +105,7 @@ export function CameraPage({demo}: {demo?: CameraDemo} = {}) {
   // Mirror the preview only for a front camera (like a mirror). A camera that does not say which
   // way it faces (laptop webcam) is mirrored in selfie mode only.
   const mirrored = facing === 'user' || (facing === null && mode === 'selfie');
-  const view = useMemo<View>(() => ({mode, mirrored}), [mode, mirrored]);
+  const view = useMemo<View>(() => ({mode, mirrored, phone: IS_PHONE}), [mode, mirrored]);
   const fileRef = useRef<HTMLInputElement>(null);
   const reviewHeadingRef = useRef<HTMLHeadingElement>(null);
   const [send, setSend] = useState<Send | null>(null);
